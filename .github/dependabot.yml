@@ -7,8 +7,9 @@ updates:
     open-pull-requests-limit: 10
     groups:
       # react and react-dom must resolve to the exact same version at runtime.
-      # Bump them (and their types) together so a lockfile regen can never
-      # leave them mismatched (see: "Incompatible React versions" test failure).
+      # Grouping coordinates their direct version bumps into one PR, but it
+      # cannot stop an unrelated PR's lockfile regen from re-resolving react
+      # alone — `pnpm check:react-version` in CI is the actual enforcement.
       react:
         patterns:
           - 'react'

@@ -18,41 +18,47 @@ function ok(message) {
 
 const lockfile = readFileSync(resolve(ROOT, 'pnpm-lock.yaml'), 'utf-8');
 
-// Collect every resolved version of react / react-dom in the lockfile,
-// e.g. `react@19.3.0:` package keys and `react-dom@19.2.4(react@19.3.0)`
-// peer-suffixed references.
-function resolvedVersions(pkgName) {
-  const pattern = new RegExp(`(?<![\\w/.-])${pkgName}@(\\d+\\.\\d+\\.\\d+)`, 'g');
-  const versions = new Set();
-  for (const match of lockfile.matchAll(pattern)) {
-    versions.add(match[1]);
-  }
-  return versions;
-}
+// Every resolved react-dom instance carries a peer suffix naming the exact
+// react instance it is bound to, e.g. `react-dom@19.3.0(react@19.3.0)`.
+// Verify each binding pairs identical versions. This is precise: it does not
+// care how many react versions coexist (e.g. a react-native-only example),
+// only that no react-dom instance is bound to a mismatched react.
+//
+// The lookbehind excludes scoped/related names (@types/react-dom,
+// eslint-plugin-react-dom, qrcode.react, ...). Versions may carry
+// prerelease/build suffixes, so capture everything up to `(` or whitespace.
+const bindingPattern = /(?<![\w/.-])react-dom@([0-9][^()\s]*)\(react@([^()\s]+)\)/g;
 
-const reactVersions = resolvedVersions('react');
-const reactDomVersions = resolvedVersions('react-dom');
+const bindings = [...lockfile.matchAll(bindingPattern)].map(([, dom, react]) => ({
+  dom,
+  react,
+}));
 
-if (reactVersions.size === 0) {
-  fail('No resolved react version found in pnpm-lock.yaml');
-}
+const hasReactDom = /(?<![\w/.-])react-dom@[0-9]/.test(lockfile);
 
-for (const version of reactDomVersions) {
-  if (!reactVersions.has(version)) {
+if (bindings.length === 0) {
+  if (hasReactDom) {
     fail(
-      `react-dom@${version} has no matching react@${version} in pnpm-lock.yaml. ` +
-        `react (${[...reactVersions].join(', ')}) and react-dom (${[...reactDomVersions].join(', ')}) must resolve to the same version.`,
+      'pnpm-lock.yaml contains react-dom but no `react-dom@X(react@Y)` peer bindings were found. ' +
+        'The lockfile format may have changed; update scripts/check-react-version.mjs.',
     );
   }
+  ok('No react-dom in pnpm-lock.yaml; nothing to check.');
+  process.exit(0);
 }
 
-for (const version of reactVersions) {
-  if (!reactDomVersions.has(version)) {
-    fail(
-      `react@${version} has no matching react-dom@${version} in pnpm-lock.yaml. ` +
-        `react (${[...reactVersions].join(', ')}) and react-dom (${[...reactDomVersions].join(', ')}) must resolve to the same version.`,
-    );
-  }
+const mismatches = bindings.filter(({ dom, react }) => dom !== react);
+
+if (mismatches.length > 0) {
+  const details = mismatches
+    .map(({ dom, react }) => `  react-dom@${dom} is bound to react@${react}`)
+    .join('\n');
+  fail(
+    `Found react-dom instances bound to a different react version:\n${details}\n` +
+      'react and react-dom must resolve to the exact same version. ' +
+      'Run `pnpm update -r react react-dom` to realign them.',
+  );
 }
 
-ok(`react and react-dom are aligned at ${[...reactVersions].join(', ')}.`);
+const versions = [...new Set(bindings.map(({ dom }) => dom))];
+ok(`All react-dom bindings pair matching react versions (${versions.join(', ')}).`);
