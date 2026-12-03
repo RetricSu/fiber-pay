@@ -121,11 +121,12 @@ export interface WaitForPaymentOptions extends WaitOptions {
 /**
  * Wait until a payment or invoice reaches a terminal state.
  *
- * Terminal semantics mirror the SDK's reconciliation: outgoing payments
- * resolve on `Success` and reject on `Failed`; incoming invoices resolve on
- * `Paid` and reject on `Expired`/`Cancelled`. A record only resolves once
- * `complete === true` (local reconciliation finished); anything else keeps
- * waiting until the timeout.
+ * Terminal semantics mirror the SDK's reconciliation: a payment resolves
+ * only on its success status (`Paid` incoming, `Success` outgoing) with
+ * `complete === true` (local reconciliation finished). `Failed`, `Expired`,
+ * and `Cancelled` are terminal failures on either direction — an incoming
+ * invoice can end Failed locally, and an outgoing payment can outlive its
+ * invoice. Anything else keeps waiting until the timeout.
  */
 export function waitForPayment(
   client: FiberLspClient,

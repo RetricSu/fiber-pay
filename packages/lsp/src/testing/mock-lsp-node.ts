@@ -63,7 +63,6 @@ interface JsonRpcBody {
 export async function startMockLspNode(options: MockLspNodeOptions = {}): Promise<MockLspNode> {
   const operatorToken = `operator-${randomBytes(8).toString('hex')}`;
   const tokenTtlMs = options.tokenTtlMs ?? 3_600_000;
-  const tenants = new Map<string, { token: string; expiresAt: number }>();
   // Expiry is tracked per access token. Matching fnn v0.11.0-rc1 semantics,
   // re-registration (credential refresh) issues a new token while the old one
   // stays valid until its own expiry; only epoch revocation would kill it,
@@ -113,7 +112,6 @@ export async function startMockLspNode(options: MockLspNodeOptions = {}): Promis
         const tenantId = tenantIdFromRootSignerPubkey(pubkey);
         const accessToken = `tenant-${randomBytes(16).toString('hex')}`;
         const expiresAt = Date.now() + tokenTtlMs;
-        tenants.set(tenantId, { token: accessToken, expiresAt });
         tokens.set(accessToken, { tenantId, expiresAt });
         reply({
           jsonrpc: '2.0',
