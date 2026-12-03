@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      # react and react-dom must resolve to the exact same version at runtime.
+      # Grouping coordinates their direct version bumps into one PR, but it
+      # cannot stop an unrelated PR's lockfile regen from re-resolving react
+      # alone — `pnpm check:react-version` in CI is the actual enforcement.
+      react:
+        patterns:
+          - 'react'
+          - 'react-dom'
+          - '@types/react'
+          - '@types/react-dom'

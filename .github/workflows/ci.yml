@@ -35,6 +35,9 @@ jobs:
       - name: Check fiber-js version alignment
         run: pnpm check:fiber-js-version
 
+      - name: Check react/react-dom version alignment
+        run: pnpm check:react-version
+
       - name: Format check
         run: pnpm format:check
 
