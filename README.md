@@ -44,6 +44,7 @@ Package maturity note:
 | `@fiber-pay/react-native` | React Native hooks (`useFiberNode`, `useFiberPayment`) connecting to a remote `fnn` node. Experimental. |
 | `@fiber-pay/runtime` | Runtime orchestration (jobs, monitoring, retry loops) |
 | `@fiber-pay/node` | Local `fnn` binary lifecycle management |
+| `@fiber-pay/lsp` | Experimental Hosted LSP tenant client wrapping `fiber-lsp-sdk` (targets fnn v0.11.0-rc1, devnet/testnet only) |
 | `@fiber-pay/agent` | Experimental package, not recommended for production yet |
 
 ## Why this repo is AI-friendly

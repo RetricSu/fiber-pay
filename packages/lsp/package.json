@@ -1,0 +1,52 @@
+{
+  "name": "@fiber-pay/lsp",
+  "version": "0.1.0",
+  "description": "Experimental Fiber Hosted LSP client for fiber-pay, wrapping fiber-lsp-sdk (targets fnn v0.11.0-rc1, devnet/testnet only)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    },
+    "./node": {
+      "import": "./dist/node/index.js",
+      "types": "./dist/node/index.d.ts"
+    },
+    "./testing": {
+      "import": "./dist/testing/index.js",
+      "types": "./dist/testing/index.d.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsup && node scripts/check-browser-entry.mjs",
+    "dev": "tsup --watch",
+    "test": "vitest run --config vitest.config.ts",
+    "test:run": "vitest run --config vitest.config.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "ckb",
+    "lightning",
+    "fiber",
+    "lsp",
+    "payment",
+    "nervos",
+    "sdk"
+  ],
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "fiber-lsp-sdk": "0.1.1"
+  }
+}
