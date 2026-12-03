@@ -26,14 +26,24 @@ async function waitFor<T extends { operationId: string; version: number }>(
   return new Promise<T>((resolve, reject) => {
     let latest: T | undefined;
     let settled = false;
+    // Declared with defaults up front: finish() may run from any callback,
+    // including a synchronous subscribe() failure, and must never touch a
+    // binding in the temporal dead zone.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: () => void = () => {};
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      unsubscribe();
+      if (timer !== undefined) clearTimeout(timer);
+      try {
+        unsubscribe();
+      } catch {
+        // Listener teardown must not mask the settled result.
+      }
       fn();
     };
     const consider = (value: T) => {
+      if (settled) return;
       if (latest && value.operationId === latest.operationId && value.version < latest.version) {
         return; // stale event; keep the newer record
       }
@@ -44,9 +54,14 @@ async function waitFor<T extends { operationId: string; version: number }>(
         finish(() => reject(new FiberLspError('REJECTED', `${what} failed: ${verdict.failed}`)));
       }
     };
-    const timer = setTimeout(() => finish(() => reject(timeoutError(what, timeoutMs))), timeoutMs);
+    timer = setTimeout(() => finish(() => reject(timeoutError(what, timeoutMs))), timeoutMs);
     // Subscribe BEFORE the snapshot so no transition is missed in between.
-    const unsubscribe = subscribe(consider);
+    try {
+      unsubscribe = subscribe(consider);
+    } catch (error) {
+      finish(() => reject(error instanceof Error ? error : new Error(String(error))));
+      return;
+    }
     seed()
       .then((value) => {
         if (value) consider(value);
@@ -104,8 +119,13 @@ export interface WaitForPaymentOptions extends WaitOptions {
 }
 
 /**
- * Wait until a payment or invoice reaches a terminal state. Resolves with the
- * record when `complete === true`; rejects on a failed status.
+ * Wait until a payment or invoice reaches a terminal state.
+ *
+ * Terminal semantics mirror the SDK's reconciliation: outgoing payments
+ * resolve on `Success` and reject on `Failed`; incoming invoices resolve on
+ * `Paid` and reject on `Expired`/`Cancelled`. A record only resolves once
+ * `complete === true` (local reconciliation finished); anything else keeps
+ * waiting until the timeout.
  */
 export function waitForPayment(
   client: FiberLspClient,
@@ -128,10 +148,15 @@ export function waitForPayment(
       };
     },
     (payment) => {
-      if (payment.status === 'Failed') {
-        return { failed: payment.failureReason ?? 'payment failed' };
+      const incoming = payment.direction === 'incoming';
+      const succeeded = incoming ? payment.status === 'Paid' : payment.status === 'Success';
+      const failed = incoming
+        ? payment.status === 'Expired' || payment.status === 'Cancelled'
+        : payment.status === 'Failed';
+      if (failed) {
+        return { failed: payment.failureReason ?? payment.status };
       }
-      return payment.complete ? 'done' : 'pending';
+      return succeeded && payment.complete ? 'done' : 'pending';
     },
   );
 }

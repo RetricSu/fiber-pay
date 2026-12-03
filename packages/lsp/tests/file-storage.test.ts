@@ -103,6 +103,38 @@ describe('FileStorage', () => {
     expect(order).toEqual(['a-start', 'a-end', 'b']);
   });
 
+  it('serializes concurrent commits across processes without losing updates', async () => {
+    // A child process and this process each increment the same CAS counter
+    // N times; the cross-process store-commit lock must yield exactly 2N.
+    const { execFile } = await import('node:child_process');
+    const { fileURLToPath } = await import('node:url');
+    const child = fileURLToPath(new URL('./helpers/counter-child.mjs', import.meta.url));
+    const N = 15;
+    const increment = async () => {
+      const storage = make();
+      for (let i = 0; i < N; i++) {
+        for (;;) {
+          const current = ((await storage.get<number>('counter')) ?? 0) as number;
+          try {
+            await storage.commit([
+              { key: 'counter', value: current + 1, expected: current === 0 ? null : current },
+            ]);
+            break;
+          } catch (error) {
+            if ((error as { code?: string }).code !== 'CONFLICT') throw error;
+          }
+        }
+      }
+    };
+    const childRun = new Promise<void>((resolve, reject) => {
+      execFile(process.execPath, [child, dir, String(N)], (error) =>
+        error ? reject(error) : resolve(),
+      );
+    });
+    await Promise.all([increment(), childRun]);
+    expect(await make().get('counter')).toBe(2 * N);
+  }, 30_000);
+
   it('rejects duplicate or empty record keys', async () => {
     const storage = make();
     await expect(

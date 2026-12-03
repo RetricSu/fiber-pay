@@ -46,6 +46,9 @@ hit in practice, not anticipated in the abstract.
    and pinned it to a vector generated from the real SDK WASM. Node's
    OpenSSL-backed crypto cannot do BLAKE2b with custom digest size +
    personalization, hence the hand-rolled implementation.
+   Note: the mock does NOT cryptographically verify registration proofs or
+   prevent replay — it is a transport/lifecycle test double, documented as
+   such; proof verification was exercised against the real node instead.
 
 4. **`FiberLspConfig` cannot survive JSON.** `network.minimumShutdownFee` is a
    `bigint`; operator-published configs and env files are JSON. The upstream
@@ -158,11 +161,33 @@ fnn v0.11.0-rc1 (7a61b74) nodes, node 3 running the hosted LSP service:
 
 Setup and exact commands: `examples/lsp-tenant-demo/README.md`.
 
+### Auditable artifacts from that run
+
+- fnn build: `Fiber v0.11.0-rc1 (7a61b74 2026-11-28)` (official release
+  binary, aarch64-darwin-portable)
+- LSP node pubkey: `02e9e9bd7f0f04683f4f8a1f5411239c2917bf19fef42ea8d382d26b6627d074bb`
+- operator view (`lsp_list_tenants`, still queryable while the devnet runs):
+  `registered_tenants: 0x2`, `active_tenants: 0x2`
+- tenant A: `17a2a7a61f9a875cab15b8eb1d8c2225b14e2e917634b00005ebe3e9cd5f6597`
+  (root signer `02541d86…247f04`)
+  - channel `0xf5722c283b6392bf86765d07db919505fd74796bba1444297046a7aad1ba3a28`,
+    channel outpoint `0x0040f643f5a8c6e42851b4d597b8638a41dd69f9373c936f2ef925a8f192f89600000000`,
+    final state `Closed`, `closed: true` (both refunds verified on chain)
+- tenant B: `d88ae85df004b5ced3f81e0d84e4244570451af67950b893af99986513f81da1`
+  (root signer `0256cb58…478089`), channel
+  `0x70ec59fb953ea7450f98a942954bf15faccd47584b9f98451af65d813cb037c9`
+- payment: hash `0x71ad36f983719e5e244a9c96633606918fb1aa7fa189b18649a4d8ed80287380`,
+  5 CKB (`0x1dcd6500` shannons), fee `0x2625a0` (0.025 CKB), payer `Success`,
+  receiver `Paid`, both `complete: true`
+- the demo tenant stores (`.lsp-demo-store*/store.json`) retain the full
+  signed channel/payment records for inspection
+
 ## Verification matrix
 
 | Flow | Where verified | Needs external infra? |
 | --- | --- | --- |
-| Storage: atomic commit, CAS, bigint, root-key sealing, cross-process lock and commit serialization | unit tests | no |
+| Storage: atomic commit, CAS, bigint, root-key sealing, cross-process lock | unit tests | no |
+| Storage: concurrent commits from two OS processes (child-process CAS counter) | unit test spawning a real child process | no |
 | Browser entry stays free of Node builtins | build-time guard script | no |
 | Registration proof + WASM signer + tenant-id derivation | integration tests, mock node | no |
 | Session bootstrap, restart/restore, credential refresh, wrong password | integration tests | no |

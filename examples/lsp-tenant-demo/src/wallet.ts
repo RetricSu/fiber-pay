@@ -10,7 +10,6 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ccc } from '@ckb-ccc/core';
 import { JsonRpcTransformers } from '@ckb-ccc/core/advanced';
-import { FiberLspError } from '@fiber-pay/lsp';
 import type {
   CellDep,
   FundingTerms,
@@ -21,6 +20,7 @@ import type {
   Script,
   Transaction,
 } from '@fiber-pay/lsp';
+import { FiberLspError } from '@fiber-pay/lsp';
 
 const execute = promisify(execFile);
 const CKB = 100_000_000n;
@@ -29,12 +29,7 @@ const hex = (value: number | bigint): Hex => `0x${BigInt(value).toString(16)}`;
 const sameScript = (a: Script | null | undefined, b: Script | null | undefined): boolean =>
   a?.code_hash === b?.code_hash && a?.hash_type === b?.hash_type && a?.args === b?.args;
 
-async function rpc<T>(
-  url: string,
-  method: string,
-  params: unknown[],
-  token?: string,
-): Promise<T> {
+async function rpc<T>(url: string, method: string, params: unknown[], token?: string): Promise<T> {
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -69,10 +64,28 @@ async function readOffckbAccounts(privateKeys: boolean): Promise<OffckbAccount[]
   const result = stdout
     .trim()
     .split('\n')
-    .map((line) => JSON.parse(line) as { command?: string; ok?: boolean; accounts?: unknown[] })
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          command?: string;
+          ok?: boolean;
+          forked?: boolean;
+          context?: string;
+          accounts?: unknown[];
+        },
+    )
     .find((row) => row.command === 'accounts');
-  if (!result?.ok || !Array.isArray(result.accounts)) {
-    throw new FiberLspError('NETWORK', 'offckb accounts returned unexpected output');
+  // Never sign against a forked or non-devnet environment.
+  if (
+    !result?.ok ||
+    result.forked ||
+    result.context !== 'DEVNET' ||
+    !Array.isArray(result.accounts)
+  ) {
+    throw new FiberLspError(
+      'NETWORK',
+      'offckb accounts must come from the native (non-forked) offckb DEVNET',
+    );
   }
   return (
     result.accounts as {
@@ -121,13 +134,15 @@ export async function createDevnetWallet(options: DevnetWalletOptions): Promise<
   const remoteLock = info.default_funding_lock_script;
   const remoteFundingAmount = BigInt(info.auto_accept_channel_ckb_funding_amount);
   const minimum = BigInt(info.open_channel_auto_accept_min_ckb_funding_amount);
-  const fundingAmount =
-    options.fundingAmount ?? (minimum > 1000n * CKB ? minimum : 1000n * CKB);
+  const fundingAmount = options.fundingAmount ?? (minimum > 1000n * CKB ? minimum : 1000n * CKB);
   if (fundingAmount < minimum) {
     throw new FiberLspError(
       'INVALID_ARGUMENT',
       `funding below the LSP auto-accept minimum (${minimum} shannons)`,
     );
+  }
+  if (fundingAmount + remoteFundingAmount > 0xffffffffffffffffn) {
+    throw new FiberLspError('INVALID_ARGUMENT', 'funding amount is out of u64 range');
   }
 
   // The devnet genesis carries the default-lock dep group the wallet signs with.
@@ -140,8 +155,12 @@ export async function createDevnetWallet(options: DevnetWalletOptions): Promise<
   if (!lockType || JsonRpcTransformers.scriptTo(lockType).hash() !== account.lockScript.code_hash) {
     throw new FiberLspError('VERIFICATION', 'devnet genesis lacks the expected default lock');
   }
+  const depGroupTx = genesis.transactions[1];
+  if (!depGroupTx) {
+    throw new FiberLspError('VERIFICATION', 'devnet genesis lacks the default-lock dep group tx');
+  }
   const defaultLockDep: CellDep = {
-    out_point: { tx_hash: genesis.transactions[1]!.hash, index: hex(0) },
+    out_point: { tx_hash: depGroupTx.hash, index: hex(0) },
     dep_type: 'dep_group',
   };
 
@@ -161,7 +180,37 @@ export async function createDevnetWallet(options: DevnetWalletOptions): Promise<
     };
   }
 
-  async function verify(tx: Transaction, t: FundingTerms, network: NetworkConfig): Promise<OutPoint[]> {
+  async function verify(
+    tx: Transaction,
+    t: FundingTerms,
+    network: NetworkConfig,
+  ): Promise<OutPoint[]> {
+    // Re-verify the complete terms against this wallet's own expectations —
+    // the terms object crossed the SDK/LSP boundary and must not be trusted.
+    const expected = terms();
+    const scalarKeys = [
+      'fundingAmount',
+      'remoteFundingAmount',
+      'commitmentDelayEpoch',
+      'commitmentFeeRate',
+      'fundingFeeRate',
+      'closeFeeRate',
+      'maxFundingFee',
+      'maxWalletDebit',
+    ] as const;
+    for (const key of scalarKeys) {
+      if (BigInt(t[key] ?? -1n) !== expected[key]) {
+        throw new FiberLspError('VERIFICATION', `Wallet funding terms do not match: ${key}`);
+      }
+    }
+    if (
+      !sameScript(t.fundingLockScript, expected.fundingLockScript) ||
+      !sameScript(t.shutdownScript, expected.shutdownScript) ||
+      JSON.stringify(t.fundingLockScriptCellDeps) !==
+        JSON.stringify(expected.fundingLockScriptCellDeps)
+    ) {
+      throw new FiberLspError('VERIFICATION', 'Wallet funding scripts or cell deps do not match');
+    }
     if (
       t.udtTypeScript ||
       tx.version !== '0x0' ||
@@ -171,6 +220,13 @@ export async function createDevnetWallet(options: DevnetWalletOptions): Promise<
       tx.outputs.length !== tx.outputs_data.length
     ) {
       throw new FiberLspError('VERIFICATION', 'Invalid CKB funding transaction');
+    }
+    // The funding tx must use exactly the default-lock dep group and nothing else.
+    if (
+      tx.cell_deps.length !== 1 ||
+      JSON.stringify(tx.cell_deps[0]) !== JSON.stringify(defaultLockDep)
+    ) {
+      throw new FiberLspError('VERIFICATION', 'Funding transaction uses unknown dependencies');
     }
     const seen = new Set<string>();
     let total = 0n;
@@ -182,12 +238,19 @@ export async function createDevnetWallet(options: DevnetWalletOptions): Promise<
         throw new FiberLspError('VERIFICATION', 'Duplicate or restricted funding input');
       }
       seen.add(key);
-      const cell = await rpc<{ status: string; cell?: { output: { lock: Script; type?: Script | null; capacity: Hex }; data: { content: Hex } } | null }>(
-        options.ckbRpcUrl,
-        'get_live_cell',
-        [input.previous_output, true],
-      );
-      if (cell.status !== 'live' || !cell.cell || cell.cell.output.type || cell.cell.data.content !== '0x') {
+      const cell = await rpc<{
+        status: string;
+        cell?: {
+          output: { lock: Script; type?: Script | null; capacity: Hex };
+          data: { content: Hex };
+        } | null;
+      }>(options.ckbRpcUrl, 'get_live_cell', [input.previous_output, true]);
+      if (
+        cell.status !== 'live' ||
+        !cell.cell ||
+        cell.cell.output.type ||
+        cell.cell.data.content !== '0x'
+      ) {
         throw new FiberLspError('VERIFICATION', 'Funding input is not an available plain CKB Cell');
       }
       const { output } = cell.cell;
@@ -197,7 +260,10 @@ export async function createDevnetWallet(options: DevnetWalletOptions): Promise<
       else if (sameScript(output.lock, remoteLock)) remote += capacity;
       else throw new FiberLspError('VERIFICATION', 'Funding input belongs to neither user nor LSP');
     }
-    const funding = tx.outputs[0]!;
+    const funding = tx.outputs[0];
+    if (!funding) {
+      throw new FiberLspError('VERIFICATION', 'Funding transaction has no funding output');
+    }
     const trusted = network.fundingLock;
     if (
       funding.lock.code_hash !== trusted.code_hash ||
@@ -212,8 +278,8 @@ export async function createDevnetWallet(options: DevnetWalletOptions): Promise<
     }
     let outputs = 0n;
     for (let index = 0; index < tx.outputs.length; index++) {
-      const output = tx.outputs[index]!;
-      if (output.type || tx.outputs_data[index] !== '0x') {
+      const output = tx.outputs[index];
+      if (!output || output.type || tx.outputs_data[index] !== '0x') {
         throw new FiberLspError('VERIFICATION', 'Unsupported funding asset');
       }
       const capacity = BigInt(output.capacity);

@@ -16,7 +16,7 @@
  */
 
 export * from 'fiber-lsp-sdk';
-export { ckbToShannons, SHANNONS_PER_CKB, shannonsToCkb } from './amounts.js';
+export { ckbToShannons, MAX_SHANNONS, SHANNONS_PER_CKB, shannonsToCkb } from './amounts.js';
 export type { CkbRpcChainProviderOptions } from './chain-provider.js';
 export { createCkbRpcChainProvider } from './chain-provider.js';
 export type { FiberLspConfigJson } from './config.js';

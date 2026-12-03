@@ -6,7 +6,7 @@ describe('ckbToShannons', () => {
     expect(ckbToShannons('1')).toBe(100_000_000n);
     expect(ckbToShannons('1.5')).toBe(150_000_000n);
     expect(ckbToShannons('0.00000001')).toBe(1n);
-    expect(ckbToShannons(1000)).toBe(100_000_000_000n);
+    expect(ckbToShannons('1000')).toBe(100_000_000_000n);
     expect(ckbToShannons(3n)).toBe(300_000_000n);
   });
 
@@ -14,6 +14,18 @@ describe('ckbToShannons', () => {
     for (const bad of ['-1', '1.', '.5', '1.123456789', 'abc', '1e8', '']) {
       expect(() => ckbToShannons(bad), bad).toThrow();
     }
+  });
+
+  it('rejects number inputs outright (precision)', () => {
+    for (const bad of [1e-7, 1e20, 0.1, 5]) {
+      expect(() => ckbToShannons(bad as unknown as string), String(bad)).toThrow();
+    }
+  });
+
+  it('enforces the u64 capacity bound', () => {
+    expect(ckbToShannons('184467440737.09551615')).toBe(0xffffffffffffffffn);
+    expect(() => ckbToShannons('184467440737.09551616')).toThrow();
+    expect(() => ckbToShannons('99999999999999999999')).toThrow();
   });
 });
 

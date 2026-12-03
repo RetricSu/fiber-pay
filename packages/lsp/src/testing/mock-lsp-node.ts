@@ -13,7 +13,9 @@ import { tenantIdFromRootSignerPubkey } from './blake2b.js';
  * - `list_channels`, `list_payments` (Bearer tenant access token)
  *
  * Channel open/payment protocol flows are NOT simulated — those need a real
- * fnn v0.11.0-rc1 devnet node.
+ * fnn v0.11.0-rc1 devnet node. Registration proofs are NOT cryptographically
+ * verified and replay is not prevented: this is a test double for the
+ * transport and lifecycle, not a security model.
  */
 
 export interface MockLspNode {
@@ -62,7 +64,9 @@ export async function startMockLspNode(options: MockLspNodeOptions = {}): Promis
   const operatorToken = `operator-${randomBytes(8).toString('hex')}`;
   const tokenTtlMs = options.tokenTtlMs ?? 3_600_000;
   const tenants = new Map<string, { token: string; expiresAt: number }>();
-  const tokens = new Map<string, string>(); // access token -> tenant id
+  // Expiry is tracked per access token: re-registration rotates the token and
+  // revokes the previous one instead of silently extending it.
+  const tokens = new Map<string, { tenantId: string; expiresAt: number }>();
 
   const server = createServer((req, res) => {
     let body = '';
@@ -105,10 +109,12 @@ export async function startMockLspNode(options: MockLspNodeOptions = {}): Promis
           return;
         }
         const tenantId = tenantIdFromRootSignerPubkey(pubkey);
+        const previous = tenants.get(tenantId);
+        if (previous) tokens.delete(previous.token); // rotate: revoke the old token
         const accessToken = `tenant-${randomBytes(16).toString('hex')}`;
         const expiresAt = Date.now() + tokenTtlMs;
         tenants.set(tenantId, { token: accessToken, expiresAt });
-        tokens.set(accessToken, tenantId);
+        tokens.set(accessToken, { tenantId, expiresAt });
         reply({
           jsonrpc: '2.0',
           id,
@@ -129,9 +135,8 @@ export async function startMockLspNode(options: MockLspNodeOptions = {}): Promis
       }
 
       // Everything below requires a live tenant access token.
-      const tenantId = bearer ? tokens.get(bearer) : undefined;
-      const tenant = tenantId ? tenants.get(tenantId) : undefined;
-      if (!tenant || tenant.expiresAt <= Date.now()) {
+      const grant = bearer ? tokens.get(bearer) : undefined;
+      if (!grant || grant.expiresAt <= Date.now()) {
         fail(401, id, -32999, 'Tenant credential rejected');
         return;
       }

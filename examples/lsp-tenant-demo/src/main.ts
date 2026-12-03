@@ -35,17 +35,18 @@
  */
 import { readFile } from 'node:fs/promises';
 import {
-  type FiberLspClient,
-  type FiberLspConfig,
-  FiberLspEvent,
   ckbToShannons,
   connectTenant,
   createCkbRpcChainProvider,
   createFiberLsp,
   createHttpTenantRegistration,
   createOperatorTenantRegistration,
+  type FiberLspClient,
+  type FiberLspConfig,
+  FiberLspEvent,
   parseFiberLspConfig,
   shannonsToCkb,
+  type TenantRegistration,
   waitForChannel,
   waitForChannelReady,
   waitForPayment,
@@ -106,7 +107,7 @@ async function main() {
   const mockNode = mock ? await startMockLspNode() : undefined;
 
   let fiberLsp: FiberLspConfig;
-  let registration;
+  let registration: TenantRegistration;
   if (mockNode) {
     fiberLsp = mockNode.fiberLspConfig();
     registration = createOperatorTenantRegistration({

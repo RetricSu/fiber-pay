@@ -101,7 +101,7 @@ describe('waitForPayment', () => {
   it('resolves when the payment completes via InvoiceChanged too', async () => {
     const { client, emit } = fakeClient();
     const waiting = waitForPayment(client, { paymentHash: `0x${'33'.repeat(32)}` });
-    emit(FiberLspEvent.InvoiceChanged, payment({ status: 'Received', complete: true }));
+    emit(FiberLspEvent.InvoiceChanged, payment({ direction: 'incoming', status: 'Paid', complete: true }));
     await expect(waiting).resolves.toMatchObject({ complete: true });
   });
 
@@ -113,5 +113,38 @@ describe('waitForPayment', () => {
       payment({ status: 'Failed', failureReason: 'no route', version: 2 }),
     );
     await expect(waiting).rejects.toMatchObject({ code: 'REJECTED' });
+  });
+
+  it('rejects inbound Expired and Cancelled instead of treating them as settled', async () => {
+    for (const status of ['Expired', 'Cancelled']) {
+      const { client, emit } = fakeClient();
+      const waiting = waitForPayment(client, { operationId: 'pay-1' });
+      emit(
+        FiberLspEvent.InvoiceChanged,
+        payment({ direction: 'incoming', status, complete: true, version: 2 }),
+      );
+      await expect(waiting, status).rejects.toMatchObject({ code: 'REJECTED' });
+    }
+  });
+
+  it('does not resolve a successful status before local reconciliation completes', async () => {
+    const { client, emit } = fakeClient();
+    const waiting = waitForPayment(client, { operationId: 'pay-1' }, { timeoutMs: 200 });
+    emit(FiberLspEvent.PaymentChanged, payment({ status: 'Success', complete: false }));
+    emit(FiberLspEvent.PaymentChanged, payment({ status: 'Success', complete: true, version: 2 }));
+    await expect(waiting).resolves.toMatchObject({ complete: true });
+  });
+
+  it('rejects cleanly when subscribe throws synchronously, without a dangling timer', async () => {
+    const { client } = fakeClient();
+    (client as { on: unknown }).on = () => {
+      throw new Error('listener registration failed');
+    };
+    await expect(
+      waitForPayment(client, { operationId: 'pay-1' }, { timeoutMs: 30 }),
+    ).rejects.toThrow('listener registration failed');
+    // Outlive the would-be timeout: a TDZ crash here would be an uncaught
+    // exception that fails the whole test run.
+    await new Promise((resolve) => setTimeout(resolve, 80));
   });
 });

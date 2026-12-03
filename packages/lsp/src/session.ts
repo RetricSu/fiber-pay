@@ -10,8 +10,9 @@ export interface ConnectTenantOptions {
   fiberLsp: FiberLspConfig;
   registration: TenantRegistration;
   /**
-   * Tenant to restore. When omitted, an existing tenant bound to the same
-   * LSP node and network is reused; otherwise a new tenant is registered.
+   * Tenant to restore. When omitted, the stored tenant bound to the same LSP
+   * (rpcUrl + nodePublicKey + canonical network) is reused; if several match,
+   * an explicit tenantId is required. Otherwise a new tenant is registered.
    */
   tenantId?: string;
 }
@@ -21,6 +22,30 @@ export interface TenantSession {
   client: FiberLspClient;
   /** True when an existing tenant was restored instead of newly registered. */
   restored: boolean;
+}
+
+/**
+ * Structural comparison mirroring the SDK's `sameLspBinding`, including
+ * BigInt values and unordered object fields. wsUrl is deliberately excluded:
+ * the SDK treats it as a replaceable transport, not part of the binding.
+ */
+function canonical(value: unknown): string | undefined {
+  if (typeof value === 'bigint') return JSON.stringify(`0x${value.toString(16)}`);
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  return `{${Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`)
+    .join(',')}}`;
+}
+
+function sameLspBinding(saved: FiberLspConfig, supplied: FiberLspConfig): boolean {
+  return (
+    saved.rpcUrl === supplied.rpcUrl &&
+    saved.nodePublicKey === supplied.nodePublicKey &&
+    canonical(saved.network) === canonical(supplied.network)
+  );
 }
 
 /**
@@ -36,19 +61,27 @@ export async function connectTenant(
   options: ConnectTenantOptions,
 ): Promise<TenantSession> {
   const tenants = await lsp.listTenants();
-  const existing = options.tenantId
-    ? tenants.find((t) => t.tenantId === options.tenantId)
-    : tenants.find(
-        (t) =>
-          t.fiberLsp.rpcUrl === options.fiberLsp.rpcUrl &&
-          t.fiberLsp.nodePublicKey === options.fiberLsp.nodePublicKey &&
-          t.fiberLsp.network.currency === options.fiberLsp.network.currency,
+  let existing: TenantInfo | undefined;
+  if (options.tenantId) {
+    existing = tenants.find((t) => t.tenantId === options.tenantId);
+    if (!existing) {
+      throw new Error(`Unknown tenantId ${options.tenantId}: not found in storage`);
+    }
+  } else {
+    const matches = tenants.filter((t) => sameLspBinding(t.fiberLsp, options.fiberLsp));
+    if (matches.length > 1) {
+      throw new Error(
+        `Multiple stored tenants match this LSP binding (${matches
+          .map((t) => t.tenantId)
+          .join(', ')}); pass an explicit tenantId`,
       );
+    }
+    existing = matches[0];
+  }
 
-  if (options.tenantId && !existing) {
-    // Explicit tenant that is not in storage: fall through to fresh setup,
-    // which will adopt the id only if the record exists — so fail clearly.
-    throw new Error(`Unknown tenantId ${options.tenantId}: not found in storage`);
+  if (existing && existing.fiberLsp.wsUrl !== options.fiberLsp.wsUrl) {
+    // wsUrl is a replaceable transport, not part of the tenant binding.
+    await lsp.setWebSocketUrl(existing.tenantId, options.fiberLsp.wsUrl);
   }
 
   const tenant = existing
