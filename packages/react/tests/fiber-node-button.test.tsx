@@ -890,13 +890,13 @@ describe('FiberNodeButton', () => {
 
     const dialog = screen.getByRole('dialog', { name: 'Connection panel' });
     expect(dialog.style.maxWidth).toBe('520px');
-    expect(dialog.style.width).toBe('calc(100vw - 1rem)');
+    expect(dialog.style.width).toBe('calc(-1rem + 100vw)');
     expect(dialog.style.boxSizing).toBe('border-box');
 
     const tabList = screen.getByRole('tablist', { name: 'Fiber panel tabs' });
     expect(tabList.style.overflow).toBe('hidden');
     for (const tab of screen.getAllByRole('tab')) {
-      expect(tab.style.minWidth).toBe('0');
+      expect(tab.style.minWidth).toBe('0px');
       expect(tab.style.whiteSpace).toBe('nowrap');
     }
   });
