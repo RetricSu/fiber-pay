@@ -36,7 +36,7 @@
     "@fiber-pay/node": "workspace:*",
     "@fiber-pay/runtime": "workspace:*",
     "@fiber-pay/sdk": "workspace:*",
-    "commander": "^13.1.0",
+    "commander": "^15.1.0",
     "cors": "^2.8.6",
     "express": "^5.2.1",
     "http-proxy-middleware": "^3.0.11",
