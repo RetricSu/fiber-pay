@@ -189,7 +189,8 @@ Setup and exact commands: `examples/lsp-tenant-demo/README.md`.
 | Storage: atomic commit, CAS, bigint, root-key sealing, cross-process lock | unit tests | no |
 | Storage: concurrent commits from two OS processes (child-process CAS counter) | unit test spawning a real child process | no |
 | Browser entry stays free of Node builtins | build-time guard script | no |
-| Registration proof + WASM signer + tenant-id derivation | integration tests, mock node | no |
+| Registration flow: proof generation (WASM signer), tenant-id derivation, credential issuance | integration tests, mock node (proof NOT cryptographically verified by the mock) | no |
+| Registration proof cryptographically verified by the node | live devnet run (`lsp_register_tenant` on real fnn) | yes — done locally |
 | Session bootstrap, restart/restore, credential refresh, wrong password | integration tests | no |
 | Recovery loop + `list_channels`/`list_payments` over HTTP with Bearer auth | integration tests, mock node | no |
 | Demo CLI (`journey --mock`) | runnable offline | no |

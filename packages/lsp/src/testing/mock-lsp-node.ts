@@ -64,8 +64,10 @@ export async function startMockLspNode(options: MockLspNodeOptions = {}): Promis
   const operatorToken = `operator-${randomBytes(8).toString('hex')}`;
   const tokenTtlMs = options.tokenTtlMs ?? 3_600_000;
   const tenants = new Map<string, { token: string; expiresAt: number }>();
-  // Expiry is tracked per access token: re-registration rotates the token and
-  // revokes the previous one instead of silently extending it.
+  // Expiry is tracked per access token. Matching fnn v0.11.0-rc1 semantics,
+  // re-registration (credential refresh) issues a new token while the old one
+  // stays valid until its own expiry; only epoch revocation would kill it,
+  // which this test double does not model.
   const tokens = new Map<string, { tenantId: string; expiresAt: number }>();
 
   const server = createServer((req, res) => {
@@ -109,8 +111,6 @@ export async function startMockLspNode(options: MockLspNodeOptions = {}): Promis
           return;
         }
         const tenantId = tenantIdFromRootSignerPubkey(pubkey);
-        const previous = tenants.get(tenantId);
-        if (previous) tokens.delete(previous.token); // rotate: revoke the old token
         const accessToken = `tenant-${randomBytes(16).toString('hex')}`;
         const expiresAt = Date.now() + tokenTtlMs;
         tenants.set(tenantId, { token: accessToken, expiresAt });

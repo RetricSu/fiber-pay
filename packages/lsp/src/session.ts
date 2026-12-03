@@ -79,6 +79,15 @@ export async function connectTenant(
     existing = matches[0];
   }
 
+  if (existing && !sameLspBinding(existing.fiberLsp, options.fiberLsp)) {
+    // Validate BEFORE any mutation (setWebSocketUrl): a conflicting request
+    // must fail without leaving side effects on the stored tenant.
+    throw new Error(
+      `Tenant ${existing.tenantId} is bound to a different LSP or network; ` +
+        'a tenant cannot change its LSP or network',
+    );
+  }
+
   if (existing && existing.fiberLsp.wsUrl !== options.fiberLsp.wsUrl) {
     // wsUrl is a replaceable transport, not part of the tenant binding.
     await lsp.setWebSocketUrl(existing.tenantId, options.fiberLsp.wsUrl);

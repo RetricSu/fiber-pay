@@ -127,6 +127,24 @@ describe('waitForPayment', () => {
     }
   });
 
+  it('rejects every failure terminal regardless of direction', async () => {
+    // incoming can end Failed locally; outgoing can outlive its invoice.
+    const cases = [
+      { direction: 'incoming', status: 'Failed' },
+      { direction: 'outgoing', status: 'Expired' },
+      { direction: 'outgoing', status: 'Cancelled' },
+    ] as const;
+    for (const { direction, status } of cases) {
+      const { client, emit } = fakeClient();
+      const waiting = waitForPayment(client, { operationId: 'pay-1' }, { timeoutMs: 500 });
+      emit(
+        FiberLspEvent.PaymentChanged,
+        payment({ direction, status, complete: true, version: 2 }),
+      );
+      await expect(waiting, `${direction}/${status}`).rejects.toMatchObject({ code: 'REJECTED' });
+    }
+  });
+
   it('does not resolve a successful status before local reconciliation completes', async () => {
     const { client, emit } = fakeClient();
     const waiting = waitForPayment(client, { operationId: 'pay-1' }, { timeoutMs: 200 });

@@ -150,9 +150,10 @@ export function waitForPayment(
     (payment) => {
       const incoming = payment.direction === 'incoming';
       const succeeded = incoming ? payment.status === 'Paid' : payment.status === 'Success';
-      const failed = incoming
-        ? payment.status === 'Expired' || payment.status === 'Cancelled'
-        : payment.status === 'Failed';
+      // Failure statuses observed on either side of the flow: an incoming
+      // invoice can end Failed locally, an outgoing payment can outlive its
+      // invoice (Expired) or be Cancelled. Any of these is terminal.
+      const failed = ['Failed', 'Expired', 'Cancelled'].includes(payment.status);
       if (failed) {
         return { failed: payment.failureReason ?? payment.status };
       }

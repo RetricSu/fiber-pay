@@ -110,4 +110,18 @@ describe('connectTenant', () => {
       connectTenant(lsp, { fiberLsp: config(), registration, tenantId: 'f'.repeat(64) }),
     ).rejects.toThrow(/Unknown tenantId/);
   });
+
+  it('fails a conflicting explicit tenantId BEFORE any wsUrl side effect', async () => {
+    const stored = tenant('a'.repeat(64), config({ rpcUrl: 'http://other:1', wsUrl: 'ws://old' }));
+    const { lsp, calls } = fakeLsp([stored]);
+    await expect(
+      connectTenant(lsp, {
+        fiberLsp: config({ wsUrl: 'ws://new' }),
+        registration,
+        tenantId: 'a'.repeat(64),
+      }),
+    ).rejects.toThrow(/bound to a different LSP or network/);
+    expect(calls.setWebSocketUrl).toEqual([]); // no mutation on a failing call
+    expect(calls.setup).toEqual([]);
+  });
 });
