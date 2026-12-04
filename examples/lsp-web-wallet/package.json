@@ -1,0 +1,28 @@
+{
+  "name": "lsp-web-wallet",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test:browser": "node e2e/browser.mjs"
+  },
+  "dependencies": {
+    "@ckb-ccc/core": "1.14.0",
+    "@fiber-pay/lsp": "workspace:*",
+    "@fiber-pay/react": "workspace:*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^25.1.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "playwright": "^1.65.1",
+    "vite": "^6.4.4"
+  }
+}

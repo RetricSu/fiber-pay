@@ -23,7 +23,9 @@ driven by dogfooding a real consumer (see
 | `FileStorage` (from `@fiber-pay/lsp/node`) | Upstream ships no persistent Storage for Node.js. Single-file store with atomic CAS commits (fsync + rename), scrypt+AES-256-GCM sealed root keys, and cross-process `withLock`. Tenants survive restarts. |
 | `connectTenant(lsp, opts)` | One-call session bootstrap: restore-or-register, refresh expired credentials in place, return a ready client with background recovery. |
 | `createHttpTenantRegistration({ url })` | Registration via your backend over plain JSON HTTP. |
+| `createTenantRegistrationHandler` (from `@fiber-pay/lsp/server`) | Fetch-compatible endpoint with origin, proof and app authorization checks before calling the operator RPC. |
 | `createOperatorTenantRegistration({ rpcUrl, token })` | Direct registration with the operator token — devnet/testnet development without building a backend. Never ship the operator token in end-user clients. |
+| `describeConfirmation(request, options?)` | Display signer-verified operation, exact amount and fee caps, peer, channel, and risk text for a user confirmation. |
 | `createCkbRpcChainProvider({ rpcUrl })` | Ready-made `ChainProvider` over any trusted CKB JSON-RPC endpoint (committed-only txs, spent-input resolution, median time). |
 | `parseFiberLspConfig` / `toFiberLspConfigJson` | JSON codec for `FiberLspConfig` (its `minimumShutdownFee` bigint can't live in JSON). |
 | `waitForChannel` / `waitForChannelReady` / `waitForPayment` | Event+snapshot waiters with the SDK's version-reconciliation rule, failure detection, and timeouts — the loop every app otherwise hand-rolls. |
@@ -57,7 +59,7 @@ const lsp = createFiberLsp({
     onUnlock: () => process.env.LSP_STORAGE_PASSWORD!,
   }),
   chain: createCkbRpcChainProvider({ rpcUrl: 'https://testnet.ckb.dev' }),
-  onConfirm: confirmOperation, // ask the user; this demo auto-approves
+  onConfirm: confirmOperation, // resolve only after explicit user approval
 });
 
 const { tenant, client } = await connectTenant(lsp, {
@@ -71,9 +73,42 @@ console.log(await client.listChannels());
 A complete runnable version lives in
 [`examples/lsp-tenant-demo`](../../examples/lsp-tenant-demo), including an
 offline mode against the mock node (`node src/main.ts journey --mock`).
-For browser apps use `BrowserStorage` instead of `FileStorage` and
-`createHttpTenantRegistration` against your backend; serve the SDK's
-`dist/wasm/` assets with the `application/wasm` MIME type.
+
+## Hosted LSP in a browser
+
+Pair `BrowserStorage` and `createHttpTenantRegistration` in your client with a
+registration handler on your server. Mount the handler on your registration
+route and keep the operator token in server-only environment variables.
+
+```ts
+import { createOperatorTenantRegistration } from '@fiber-pay/lsp';
+import { createTenantRegistrationHandler } from '@fiber-pay/lsp/server';
+
+export const register = createTenantRegistrationHandler({
+  origin: 'https://wallet.example',
+  registration: createOperatorTenantRegistration({
+    rpcUrl: operatorRpcUrl,
+    token: () => process.env.LSP_OPERATOR_TOKEN!,
+  }),
+  authorize: (request, proof) => authorizeSigner(request, proof.root_signer_pubkey),
+});
+```
+
+`authorizeSigner` checks the authenticated application account, applies its
+registration quota, and owns the account-to-signer binding. The LSP still
+verifies the proof signature, timestamp and replay protection. The browser
+gets its own tenant credential in the response.
+
+Render `describeConfirmation(request)` in your approval UI. The SDK holds its
+tenant operation lock while waiting for the callback. Read details from the
+request, then resolve the callback on approval, decline, timeout or interruption.
+`@fiber-pay/react/lsp` provides the browser lifecycle in `useHostedLsp`.
+
+The [Web wallet example](../../examples/lsp-web-wallet) shows production Vite
+bundling and the end-to-end flow. Serve the emitted WASM asset with
+`application/wasm` and preserve top-level `await`. The signer uses Web Crypto
+and Web Locks, which require a secure origin. The app uses a fixed same-origin
+HTTP relay for CKB reads and tenant RPC and a separate LSP signing WebSocket.
 
 ## Verification
 
@@ -91,6 +126,11 @@ This package is versioned **independently** of the other `@fiber-pay/*`
 packages: it tracks the `fiber-lsp-sdk` RC cadence, while the rest of the
 toolchain targets stable fnn releases (currently v0.10.1). Expect frequent
 minor bumps as upstream RCs land.
+
+When updating `fiber-lsp-sdk`, verify that `closeChannel` checks both settled
+commitment lanes and confirms the funding output is live before asking for
+cooperative close approval. Rerun the [live browser wallet test](../../examples/lsp-web-wallet/README.md#reproduce-the-browser-checks)
+to verify closing with an unpaid invoice and confirming the refunds on chain.
 
 ## Compatibility
 

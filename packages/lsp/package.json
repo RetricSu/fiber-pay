@@ -14,6 +14,10 @@
       "import": "./dist/node/index.js",
       "types": "./dist/node/index.d.ts"
     },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server/index.js"
+    },
     "./testing": {
       "import": "./dist/testing/index.js",
       "types": "./dist/testing/index.d.ts"
