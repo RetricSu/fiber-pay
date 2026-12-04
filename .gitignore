@@ -11,3 +11,4 @@ coverage/
 .tmp/
 .artifacts/
 .sisyphus
+.lsp-demo-store*/
