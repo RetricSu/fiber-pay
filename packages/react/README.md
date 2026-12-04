@@ -13,6 +13,37 @@ pnpm add qrcode.react
 `@nervosnetwork/fiber-js` is a peer dependency used by the browser WASM runtime.
 If you provide a custom `wasmFactory`, you can manage that dependency yourself.
 
+## Hosted LSP wallets
+
+Install `@fiber-pay/lsp` alongside `@fiber-pay/react` and import
+`useHostedLsp` from `@fiber-pay/react/lsp`. The hook owns a `BrowserStorage`
+session, starts recovery after unlock, closes the active client on lock or
+unmount, and exposes a pending request with `approve`, `reject` and an expiry.
+The wallet uses the Hosted LSP tenant client for channel and payment operations.
+
+```tsx
+const hosted = useHostedLsp({
+  storageName: 'wallet/testnet',
+  fiberLsp,
+  chain,
+  signingPolicy: 'manual',
+});
+
+// On form submit, pass a password and your app's registration transport.
+await hosted.unlock(password, createHttpTenantRegistration({ url: '/api/lsp/register' }));
+```
+
+Use `describeConfirmation(hosted.confirmation.request)` when a confirmation is
+present. Wire its approve and reject actions to user controls. Show the current
+connection state and offer `hosted.resume()` after a declined or expired request
+when the user chooses to resume. `hosted.wallet?.client` is available for
+channel, invoice and payment operations. Mount one hook per wallet configuration
+and remount when switching the saved wallet or LSP binding.
+
+The [Web wallet](../../examples/lsp-web-wallet) shows the complete UI and server
+setup. Hosted LSP uses the upstream signer WASM on a secure origin. The
+cross-origin isolation headers below apply to the browser-node WASM flow.
+
 ## Browser Requirements (WASM + Passkey)
 
 For multithreaded WASM runtime (`SharedArrayBuffer`) in modern browsers, serve your app with:

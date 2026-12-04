@@ -9,6 +9,10 @@
     ".": {
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
+    },
+    "./lsp": {
+      "types": "./dist/lsp.d.ts",
+      "import": "./dist/lsp.js"
     }
   },
   "files": [
@@ -41,11 +45,15 @@
     "@fiber-pay/sdk": "workspace:*"
   },
   "peerDependencies": {
+    "@fiber-pay/lsp": "workspace:^",
     "react": "^18.0.0 || ^19.0.0",
     "qrcode.react": "^4.0.0",
     "@nervosnetwork/fiber-js": "~0.10.1"
   },
   "peerDependenciesMeta": {
+    "@fiber-pay/lsp": {
+      "optional": true
+    },
     "qrcode.react": {
       "optional": true
     },
@@ -54,6 +62,7 @@
     }
   },
   "devDependencies": {
+    "@fiber-pay/lsp": "workspace:*",
     "@nervosnetwork/fiber-js": "catalog:",
     "@testing-library/react": "^16.3.0",
     "@types/react": "^19.3.3",

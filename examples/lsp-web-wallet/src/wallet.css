@@ -1,0 +1,386 @@
+:root {
+  color-scheme: light;
+  --paper: oklch(0.97 0.008 82);
+  --surface: oklch(0.99 0.005 82);
+  --ink: oklch(0.23 0.035 260);
+  --muted: oklch(0.45 0.025 260);
+  --line: oklch(0.84 0.018 260);
+  --accent: oklch(0.45 0.19 260);
+  --accent-strong: oklch(0.37 0.17 260);
+  --accent-soft: oklch(0.93 0.027 260);
+  --danger: oklch(0.44 0.17 27);
+  --danger-soft: oklch(0.94 0.025 27);
+  --veil: oklch(0.19 0.035 260 / 55%);
+  --font: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Consolas, monospace;
+  color: var(--ink);
+  background: var(--paper);
+  font-family: var(--font);
+  line-height: 1.5;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  overflow-x: clip;
+}
+.shell {
+  width: min(1120px, calc(100% - 32px));
+  margin: auto;
+  padding: 24px 0 56px;
+}
+.masthead,
+.overview,
+.deposit,
+.record-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.masthead {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 20px;
+}
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
+  text-decoration: none;
+  font-weight: 750;
+  white-space: nowrap;
+}
+.mark {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  background: var(--accent);
+  color: var(--surface);
+  border-radius: 7px;
+}
+.network {
+  font-size: 0.875rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+h1 {
+  font-size: 2.75rem;
+  line-height: 1.04;
+  letter-spacing: -0.055em;
+}
+h2 {
+  font-size: 1.375rem;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+}
+h3 {
+  font-size: 1.05rem;
+}
+.muted {
+  color: var(--muted);
+}
+.lede {
+  font-size: 1.2rem;
+  max-width: 36ch;
+  margin: 16px 0 12px;
+}
+.unlock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
+  gap: 40px;
+  padding-top: 54px;
+  align-items: start;
+}
+.unlock-form,
+.deposit,
+.activity {
+  padding: 22px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 10px;
+}
+form {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+label {
+  display: grid;
+  gap: 5px;
+  font-weight: 650;
+  font-size: 0.9rem;
+  min-width: 0;
+}
+button,
+input,
+textarea {
+  font: inherit;
+}
+input,
+textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 9px 11px;
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 450;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+}
+textarea {
+  resize: vertical;
+}
+button {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 13px;
+  min-height: 40px;
+  cursor: pointer;
+  font-weight: 680;
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+button:hover:enabled {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+button:active:enabled {
+  border-color: var(--accent-strong);
+}
+button.primary {
+  background: var(--accent);
+  color: var(--surface);
+  border-color: var(--accent);
+}
+button.primary:hover:enabled,
+button.primary:active:enabled {
+  background: var(--accent-strong);
+}
+button:disabled,
+input:disabled,
+textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.overview {
+  margin: 36px 0 20px;
+}
+.overview p {
+  margin-top: 8px;
+}
+.session {
+  display: grid;
+  flex: none;
+  text-align: right;
+}
+.session output {
+  font-weight: 700;
+  text-transform: capitalize;
+}
+code,
+.mono {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.deposit .mono {
+  margin-top: 4px;
+}
+.feedback {
+  margin: 12px 0;
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+.notice {
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+}
+.error {
+  color: var(--danger);
+}
+.notice.error {
+  background: var(--danger-soft);
+}
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.9fr);
+  gap: 30px;
+  align-items: start;
+  margin-top: 26px;
+}
+.workflows {
+  display: grid;
+  gap: 24px;
+  min-width: 0;
+}
+.workflows section + section {
+  border-top: 1px solid var(--line);
+  padding-top: 22px;
+}
+.workflows h2,
+.activity h2 {
+  margin-bottom: 12px;
+}
+.funding-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  margin-bottom: 10px;
+}
+.transfers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 18px;
+  margin-top: 12px;
+}
+.invoice {
+  margin-top: 16px;
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.invoice label {
+  width: 100%;
+}
+.records {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.records li {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.records li p,
+.record-title span {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.records li .error {
+  color: var(--danger);
+}
+.records button {
+  justify-self: start;
+}
+
+dialog {
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0;
+  width: min(570px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+}
+dialog::backdrop {
+  background: var(--veil);
+}
+.dialog-content {
+  padding: 22px;
+  display: grid;
+  gap: 10px;
+}
+.dialog-content .actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.confirmation-details {
+  margin: 2px 0;
+}
+.confirmation-details div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font-size: 0.875rem;
+}
+.confirmation-details dt {
+  color: var(--muted);
+}
+.confirmation-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .unlock,
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+  .unlock {
+    padding-top: 30px;
+  }
+}
+@media (max-width: 520px) {
+  .shell {
+    padding-top: 15px;
+  }
+  .masthead {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .masthead .actions {
+    gap: 5px;
+  }
+  .masthead .actions button {
+    padding-inline: 8px;
+  }
+  h1 {
+    font-size: 2.25rem;
+  }
+  .overview,
+  .deposit {
+    display: grid;
+    justify-content: stretch;
+    align-items: start;
+    gap: 10px;
+  }
+  .session {
+    text-align: left;
+  }
+  .deposit button {
+    justify-self: start;
+  }
+  .transfers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .record-title {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+}
