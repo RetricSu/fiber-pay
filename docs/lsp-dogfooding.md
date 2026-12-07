@@ -200,3 +200,96 @@ Setup and exact commands: `examples/lsp-tenant-demo/README.md`.
 The payment-loop rows were verified on a live local devnet (below). What
 remains unexercised: UDT channels, keysend, multi-channel concurrency, and
 operator-side testnet/mainnet deployments.
+
+## Browser wallet
+
+[`examples/lsp-web-wallet`](../examples/lsp-web-wallet) exercises the same tenant
+protocol from a built React application with a registration service and a
+browser-owned CKB funding account. The [example guide](../examples/lsp-web-wallet/README.md)
+covers mock startup and a live offckb or operator deployment.
+
+The browser work exposed three SDK integration gaps:
+
+- Browser registration needs a matching server boundary. The
+  `@fiber-pay/lsp/server` handler checks the expected origin, caps proof size,
+  validates shape, calls the application authorization policy, and redacts
+  upstream errors. It forwards the unmodified proof for fnn to verify.
+- An approval prompt needs the SDK's **actual** limits. `describeConfirmation`
+  converts shannons with bigint precision and labels routing fees as caps.
+  Commitment reviews without an asset identity use base units by default.
+- The SDK pauses recovery on a decline, and its transport timeout does not
+  bound an approval callback. `useHostedLsp` owns prompt deadlines, client
+  disposal, and explicit recovery after a decline. IndexedDB persists the
+  signer and approved operation checkpoints. The hook clears a pending
+  approval on lock or page exit. The app reconciles local channel and payment
+  events and snapshots by operation ID and version.
+
+Vite preserves the upstream signer's `import.meta.url` WASM asset and top-level
+`await`. The upstream version has a dynamic `node:fs/promises` fallback for
+`file:` URLs, which Vite externalizes. The browser tests require the signer
+WASM to load successfully as an HTTP asset and run without browser errors. The signer
+WebSocket uses a tenant credential in the subprotocol header. The SDK's
+connected state also covers HTTP reconciliation. When HTTP recovery finishes
+before the signing socket reconnects, the React hook keeps the recovered client
+available during the background socket handshake. The live browser test waits
+for fnn to acknowledge a new signing subscription after a forced disconnect.
+
+### Upstream feedback for outgoing payments
+
+`fiber-lsp-sdk@0.1.1` can leave a payment pending indefinitely if the local
+record says it was sent and fnn never received it. In this case `get_payment`
+keeps returning not found, and the wallet has no self-service recovery.
+It preserves the record and blocks new transfers and cooperative close
+while the outcome remains unresolved.
+
+**Requested API:** provide a public way to finalize or safely abandon an
+outgoing payment by its original payment hash or operation ID. The SDK
+should verify the authorization has expired and both commitment histories
+contain no unresolved TLC for the payment before clearing the authorization
+and persisting a terminal state. A missing `get_payment` result alone
+leaves the outcome unknown.
+
+### Browser verification matrix
+
+| Path | Verification |
+| --- | --- |
+| Signer WASM, registration service, wrong enrollment code and wrong wallet password | Chromium against the built wallet, with mock and real fnn |
+| IndexedDB restore on refresh | Same tenant after unlock in Chromium. Live mode also restores the separate funding address and local records. |
+| WebSocket signing reconnect | Chromium closes the socket and observes a new `channel_signing` subscription against fnn. |
+| Confirmation decline, expiry, and reload before approval | Chromium checks that the three paths send zero opening RPCs. |
+| Hook confirmation and connection state | React unit tests exercise decline, timeout, stale approval, wall-clock expiry, lock interruption, and the HTTP recovery/WebSocket state transition. |
+| Payment accepted by fnn with its response withheld from the browser SDK | Chromium reloads the payer, restores the same payment hash on both tenants, and asserts a single `send_payment` across WebSocket and HTTP. |
+| Unpaid incoming invoice | Chromium checks the five-minute expiry sent to fnn, the SDK's single transfer slot, and cooperative close with the invoice open. |
+| External funding, invoice, payment, cooperative refunds | Live browser journey in `examples/lsp-web-wallet/e2e/browser.mjs --live`. Both wallets use local CKB keys and an independent CKB RPC for verification. |
+| Browser package boundary | Package build guard plus a production browser run with an HTTP WASM load and zero browser runtime errors. |
+| Responsive layout | Chromium checks viewport widths 320, 375, 414 and 768 px. |
+| Public testnet, UDT, and mainnet | Scope of the recorded run is local offckb devnet with plain CKB. |
+
+### Live browser record (2026-12-04)
+
+Chrome 158 on macOS ran the production Vite bundle against the offckb
+chain and fnn v0.11.0-rc1 at commit `7a61b74`. Two browser tenants each
+opened a channel with 1,000 CKB from the browser wallet and 1,000 CKB from
+the LSP. The receiver restored its unpaid invoice after a reload. A 5 CKB
+payment then finished as `Success` and `Paid`, with a 0.025 CKB routing fee.
+Both wallets verified cooperative refunds on chain. The paying wallet
+restored its channel and payment history on the next unlock.
+
+| Evidence | Devnet identifier |
+| --- | --- |
+| Payment hash | `0x5653c8da90da412055bbf51941850a6de509423d10885b04ac28599650ae33a4` |
+| Payer cooperative close transaction | `0xa140bc37a839753d7ef14fe49cc8dc6bf17abc8bcef047ae3f46c9cf454e3a22` |
+| Receiver cooperative close transaction | `0x2eed4d33afdf01f658be1568405fefe3122d178ad76e186abb610d8aabab7437` |
+
+In the fault-injected run, fnn accepted payment
+`0x8eb076b43111e664b1f3a1a9ac9006f12d5937998896447057687604c5b4fae8`.
+Chromium withheld that reply from the SDK and reloaded the payer. Both wallets
+reconciled the same payment to `Success` and `Paid`. The browser recorded one
+`send_payment` across both transports.
+
+The five-minute invoice run verified the receiver's cooperative close with an
+open unpaid invoice. The close transaction was
+`0x54b024553fee1e15ab87d0c9a73850126e2a94783d481a442a0f17824098fdf4`.
+
+Set `LSP_WALLET_ARTIFACTS` when running the Playwright script to capture the
+funding and payment approvals and the restored desktop and mobile wallet.

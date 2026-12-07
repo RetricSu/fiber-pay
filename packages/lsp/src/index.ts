@@ -21,6 +21,8 @@ export type { CkbRpcChainProviderOptions } from './chain-provider.js';
 export { createCkbRpcChainProvider } from './chain-provider.js';
 export type { FiberLspConfigJson } from './config.js';
 export { parseFiberLspConfig, toFiberLspConfigJson } from './config.js';
+export type { ConfirmationSummary, DescribeConfirmationOptions } from './confirmation.js';
+export { describeConfirmation } from './confirmation.js';
 export type { CreateFiberLspOptions } from './factory.js';
 export { createFiberLsp } from './factory.js';
 export type {
