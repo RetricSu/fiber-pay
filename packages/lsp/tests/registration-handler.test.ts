@@ -77,15 +77,41 @@ describe('createTenantRegistrationHandler', () => {
     expect(register).not.toHaveBeenCalled();
   });
 
-  it('redacts upstream transport errors', async () => {
-    const register = vi.fn().mockRejectedValue(new Error('privileged internal detail'));
+  it('redacts upstream transport errors and invokes onError hook', async () => {
+    const upstreamError = new Error('privileged internal detail');
+    const register = vi.fn().mockRejectedValue(upstreamError);
+    const onError = vi.fn();
     const handler = createTenantRegistrationHandler({
       origin,
       registration: { register },
       authorize: () => true,
+      onError,
     });
-    const response = await handler(request());
+    const incoming = request();
+    const response = await handler(incoming);
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: 'Tenant registration failed' });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(upstreamError, { request: incoming, proof });
+  });
+
+  it('supports multi-origin allowlists and custom authorize rejection status/message', async () => {
+    const register = vi.fn().mockResolvedValue(result);
+    const handler = createTenantRegistrationHandler({
+      origin: [origin, 'https://preview.wallet.example'],
+      registration: { register },
+      authorize: (req) =>
+        req.headers.get('origin') === 'https://preview.wallet.example'
+          ? { allowed: true }
+          : { allowed: false, status: 429, error: 'Too many registration attempts' },
+    });
+
+    const limited = await handler(request(undefined, origin));
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ error: 'Too many registration attempts' });
+    expect(register).not.toHaveBeenCalled();
+
+    const allowed = await handler(request(undefined, 'https://preview.wallet.example'));
+    expect(allowed.status).toBe(200);
+    expect(register).toHaveBeenCalledTimes(1);
   });
 });

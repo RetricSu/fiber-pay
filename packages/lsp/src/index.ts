@@ -26,6 +26,30 @@ export { describeConfirmation } from './confirmation.js';
 export type { CreateFiberLspOptions } from './factory.js';
 export { createFiberLsp } from './factory.js';
 export type {
+  FetchLspFundingPolicyOptions,
+  LspFundingPolicy,
+  LspFundingPolicyJson,
+  PlainCkbFundingTermsOptions,
+  PlainCkbFundingWalletOptions,
+  ResolvedSecp256k1FundingDep,
+  ResolveSecp256k1FundingDepOptions,
+  VerifiedPlainCkbFunding,
+  VerifyPlainCkbFundingOptions,
+} from './funding.js';
+export {
+  buildPlainCkbFundingTerms,
+  createPlainCkbFundingWallet,
+  DEFAULT_COMMITMENT_DELAY_EPOCH,
+  DEFAULT_FUNDING_FEE_RATE,
+  DEFAULT_MAX_FUNDING_FEE,
+  fetchLspFundingPolicy,
+  parseLspFundingPolicy,
+  resolveSecp256k1FundingDep,
+  sameScript,
+  toLspFundingPolicyJson,
+  verifyPlainCkbFundingTransaction,
+} from './funding.js';
+export type {
   HttpTenantRegistrationOptions,
   OperatorTenantRegistrationOptions,
 } from './registration.js';

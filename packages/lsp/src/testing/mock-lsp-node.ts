@@ -71,8 +71,8 @@ const DEFAULT_FUNDING_LOCK: Script = {
   hash_type: 'type',
   args: `0x${'aa'.repeat(20)}`,
 };
-const DEFAULT_AUTO_ACCEPT_AMOUNT: Hex = '0x174876e800'; // 100 CKB
-const DEFAULT_AUTO_ACCEPT_MIN: Hex = '0x174876e800'; // 100 CKB
+const DEFAULT_AUTO_ACCEPT_AMOUNT: Hex = '0x174876e800'; // 1000 CKB
+const DEFAULT_AUTO_ACCEPT_MIN: Hex = '0x174876e800'; // 1000 CKB
 
 function mockNetwork(): NetworkConfig {
   return {
