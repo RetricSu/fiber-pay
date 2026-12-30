@@ -32,8 +32,8 @@ Package maturity note:
    - [packages/cli/docs/l402-agent-guide.md](packages/cli/docs/l402-agent-guide.md)
    - [packages/cli/docs/agent-serve-frontend-integration.md](packages/cli/docs/agent-serve-frontend-integration.md)
    - [packages/cli/docs/agent-serve-backend-setup.md](packages/cli/docs/agent-serve-backend-setup.md)
-6. Build a node-free Hosted LSP browser wallet: [examples/lsp-web-wallet/README.md](examples/lsp-web-wallet/README.md)
    - [packages/cli/docs/boxlite-agent-setup.md](packages/cli/docs/boxlite-agent-setup.md)
+6. Build a node-free Hosted LSP browser wallet: [examples/lsp-web-wallet/README.md](examples/lsp-web-wallet/README.md) ([`@fiber-pay/lsp`](packages/lsp/README.md))
 
 ## Package Map
 

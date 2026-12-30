@@ -6,9 +6,8 @@ import {
   parseFiberLspConfig,
   shannonsToCkb,
 } from '@fiber-pay/lsp';
-import { useHostedLsp } from '@fiber-pay/react/lsp';
+import { useHostedLsp, useHostedLspActivity } from '@fiber-pay/react/lsp';
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { useActivity } from './activity.js';
 import { Confirmation } from './Confirmation.js';
 import type { WalletConfig } from './config.js';
 import type { createFundingAccount } from './funding-wallet.js';
@@ -28,6 +27,7 @@ export function App({ config }: { config: WalletConfig }) {
     fiberLsp: lsp,
     chain,
     signingPolicy: 'manual',
+    commitmentAsset: 'ckb',
     confirmationTimeoutMs: config.confirmationTimeoutMs,
     pollIntervalMs: 1000,
     webSocketPollIntervalMs: 2500,
@@ -134,11 +134,7 @@ export function App({ config }: { config: WalletConfig }) {
         )}
       </main>
       {runtime.confirmation && (
-        <Confirmation
-          key={runtime.confirmation.expiresAt}
-          pending={runtime.confirmation}
-          lspPublicKey={lsp.nodePublicKey}
-        />
+        <Confirmation key={runtime.confirmation.expiresAt} pending={runtime.confirmation} />
       )}
     </div>
   );
@@ -158,10 +154,22 @@ function UnlockedWallet({
   chain: ReturnType<typeof createCkbRpcChainProvider>;
 }) {
   const { client, tenant, storage } = wallet;
-  const { channels, payments, loaded, listError, trackChannel, trackPayment } = useActivity(
-    client,
-    runtime.connection === 'connected',
-  );
+  const connected = runtime.connection === 'connected';
+  const {
+    channels,
+    payments,
+    loaded,
+    error: listError,
+    readyChannel: ready,
+    openingChannel: opening,
+    closingChannel: closing,
+    hasPendingPayment,
+    awaitingInvoicePayment,
+    canTransact,
+    canCloseChannel,
+    trackChannel,
+    trackPayment,
+  } = useHostedLspActivity({ client, connected });
   const [account, setAccount] = useState<Awaited<ReturnType<typeof createFundingAccount>>>();
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
@@ -172,22 +180,12 @@ function UnlockedWallet({
   const [amount, setAmount] = useState(() =>
     funding
       ? shannonsToCkb(
-          BigInt(funding.minimum) > 100_000_000_000n ? BigInt(funding.minimum) : 100_000_000_000n,
+          BigInt(funding.minimumFundingAmount) > 100_000_000_000n
+            ? BigInt(funding.minimumFundingAmount)
+            : 100_000_000_000n,
         )
       : '',
   );
-  const ready = channels.find((channel) => channel.ready && !channel.closed);
-  const opening = channels.find(
-    (channel) => !channel.ready && !channel.closed && !channel.failureReason,
-  );
-  const pendingTransfers = payments.filter((payment) => !payment.complete);
-  const hasPendingPayment = pendingTransfers.length > 0;
-  const awaitingInvoicePayment =
-    hasPendingPayment &&
-    pendingTransfers.every(
-      (payment) => payment.direction === 'incoming' && payment.status === 'Open',
-    );
-  const connected = runtime.connection === 'connected';
   const disabled = busy || !connected || !loaded;
   const outcome =
     runtime.confirmationOutcome === 'expired'
@@ -370,14 +368,20 @@ function UnlockedWallet({
                     inputMode="decimal"
                     required
                     value={amount}
-                    disabled={disabled || !!ready || !!opening}
+                    disabled={disabled || !!ready || !!opening || !!closing}
                     onChange={(event) => setAmount(event.currentTarget.value)}
                   />
                 </label>
                 <button
                   type="submit"
                   className="primary"
-                  disabled={disabled || !account || !!ready || (!!opening && !opening.needsWallet)}
+                  disabled={
+                    disabled ||
+                    !account ||
+                    !!ready ||
+                    !!closing ||
+                    (!!opening && !opening.needsWallet)
+                  }
                 >
                   {opening?.needsWallet ? 'Resume funding' : 'Open channel'}
                 </button>
@@ -407,7 +411,7 @@ function UnlockedWallet({
                         {channel.ready && !channel.closed && id && (
                           <button
                             type="button"
-                            disabled={disabled || (hasPendingPayment && !awaitingInvoicePayment)}
+                            disabled={busy || !canCloseChannel}
                             onClick={() =>
                               void run(async () => {
                                 trackChannel(await client.closeChannel(id));
@@ -454,7 +458,7 @@ function UnlockedWallet({
                     disabled={disabled || !ready}
                   />
                 </label>
-                <button type="submit" disabled={disabled || !ready || hasPendingPayment}>
+                <button type="submit" disabled={busy || !canTransact}>
                   Create invoice
                 </button>
                 <p className="muted">
@@ -480,7 +484,7 @@ function UnlockedWallet({
                 <button
                   type="submit"
                   className="primary"
-                  disabled={disabled || !ready || hasPendingPayment}
+                  disabled={busy || !canTransact}
                 >
                   Pay invoice
                 </button>

@@ -23,12 +23,15 @@ driven by dogfooding a real consumer (see
 | `FileStorage` (from `@fiber-pay/lsp/node`) | Upstream ships no persistent Storage for Node.js. Single-file store with atomic CAS commits (fsync + rename), scrypt+AES-256-GCM sealed root keys, and cross-process `withLock`. Tenants survive restarts. |
 | `connectTenant(lsp, opts)` | One-call session bootstrap: restore-or-register, refresh expired credentials in place, return a ready client with background recovery. |
 | `createHttpTenantRegistration({ url })` | Registration via your backend over plain JSON HTTP. |
-| `createTenantRegistrationHandler` (from `@fiber-pay/lsp/server`) | Fetch-compatible endpoint with origin, proof and app authorization checks before calling the operator RPC. |
+| `createTenantRegistrationHandler` / `createLspRpcProxyHandler` / `createCkbRpcProxyHandler` (from `@fiber-pay/lsp/server`) | Complete Web-Fetch backend kit for browser wallets: origin/method allowlists, bounded single JSON-RPC 2.0 parsing, custom authorization rejections, constant-time operator-token passthrough protection, `onError` observability, and redacted upstream error responses. |
+| `createPlainCkbFundingWallet` / `verifyPlainCkbFundingTransaction` / `buildPlainCkbFundingTerms` | Signer-agnostic plain-CKB external funding verification and wallet builder (terms re-verification, live plain-CKB UTXO checks, owner/change separation, fee/debit caps, single-use approval binding, storage lock guard, post-sign raw-tx immutability check) — works with CCC, Passkey, JoyID, or server keys without pulling wallet libraries into `@fiber-pay/lsp`. |
+| `fetchLspFundingPolicy` / `resolveSecp256k1FundingDep` | Fetch LSP `node_info` counterparty lock & auto-accept funding limits (with JSON codec) and resolve the CKB genesis secp256k1 `dep_group` CellDep over plain JSON-RPC. |
 | `createOperatorTenantRegistration({ rpcUrl, token })` | Direct registration with the operator token — devnet/testnet development without building a backend. Never ship the operator token in end-user clients. |
 | `describeConfirmation(request, options?)` | Display signer-verified operation, exact amount and fee caps, peer, channel, and risk text for a user confirmation. |
 | `createCkbRpcChainProvider({ rpcUrl })` | Ready-made `ChainProvider` over any trusted CKB JSON-RPC endpoint (committed-only txs, spent-input resolution, median time). |
 | `parseFiberLspConfig` / `toFiberLspConfigJson` | JSON codec for `FiberLspConfig` (its `minimumShutdownFee` bigint can't live in JSON). |
-| `waitForChannel` / `waitForChannelReady` / `waitForPayment` | Event+snapshot waiters with the SDK's version-reconciliation rule, failure detection, and timeouts — the loop every app otherwise hand-rolls. |
+| `waitForChannel` / `waitForChannelReady` / `waitForChannelClosed` / `waitForPayment` | Event+snapshot waiters with the SDK's version-reconciliation rule, failure detection, `AbortSignal` cancellation, and timeouts — the loop every app otherwise hand-rolls. |
+| `openChannelAndWait` / `closeChannelAndWait` | End-to-end channel open (with `needsWallet` stepping loop guard) and cooperative close helpers built on the waiters. |
 | `ckbToShannons` / `shannonsToCkb` | Strict decimal CKB ↔ shannon bigint conversion. |
 | `createFiberLsp(options)` | Factory emitting a one-time experimental warning (`quiet: true` to opt out). |
 | `LSP_TARGET` | Machine-readable target info (`fnn`, `sdk`, `networks`, `mainnetReady: false`). |
@@ -102,7 +105,7 @@ gets its own tenant credential in the response.
 Render `describeConfirmation(request)` in your approval UI. The SDK holds its
 tenant operation lock while waiting for the callback. Read details from the
 request, then resolve the callback on approval, decline, timeout or interruption.
-`@fiber-pay/react/lsp` provides the browser lifecycle in `useHostedLsp`.
+`@fiber-pay/react/lsp` provides both `useHostedLsp` (browser session lifecycle, precomputed `confirmation.summary`, in-session `refreshCredential`) and `useHostedLspActivity` (channel/payment event + snapshot reconciliation, aggregate balances, and `canTransact` / `canCloseChannel` readiness flags).
 
 The [Web wallet example](../../examples/lsp-web-wallet) shows production Vite
 bundling and the end-to-end flow. Serve the emitted WASM asset with

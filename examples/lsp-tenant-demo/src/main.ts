@@ -36,6 +36,7 @@
 import { readFile } from 'node:fs/promises';
 import {
   ckbToShannons,
+  closeChannelAndWait,
   connectTenant,
   createCkbRpcChainProvider,
   createFiberLsp,
@@ -44,11 +45,10 @@ import {
   type FiberLspClient,
   type FiberLspConfig,
   FiberLspEvent,
+  openChannelAndWait,
   parseFiberLspConfig,
   shannonsToCkb,
   type TenantRegistration,
-  waitForChannel,
-  waitForChannelReady,
   waitForPayment,
 } from '@fiber-pay/lsp';
 import { FileStorage } from '@fiber-pay/lsp/node';
@@ -140,6 +140,9 @@ async function main() {
   }
 
   const storageDir = process.env.LSP_STORAGE_DIR ?? './.lsp-demo-store';
+  const chain = createCkbRpcChainProvider({
+    rpcUrl: mock ? 'http://127.0.0.1:0/unused-in-mock' : required('CKB_RPC_URL'),
+  });
   const lsp = createFiberLsp({
     storage: new FileStorage({
       dir: storageDir,
@@ -148,9 +151,7 @@ async function main() {
         return process.env.LSP_STORAGE_PASSWORD ?? '';
       },
     }),
-    chain: createCkbRpcChainProvider({
-      rpcUrl: mock ? 'http://127.0.0.1:0/unused-in-mock' : required('CKB_RPC_URL'),
-    }),
+    chain,
     onConfirm: (request) => {
       console.log(`[confirm] ${request.kind}`, request.details ?? '');
       return true; // demo auto-approves; real apps must ask the user
@@ -195,21 +196,16 @@ async function main() {
         requireRealMode();
         const wallet = await createDevnetWallet({
           ckbRpcUrl: required('CKB_RPC_URL'),
+          chain,
           lspRpcUrl: fiberLsp.rpcUrl,
           lspReadToken: required('LSP_OPERATOR_TOKEN'),
           accountIndex: Number(process.env.LSP_WALLET_ACCOUNT_INDEX ?? 6),
           ...(positional[0] ? { fundingAmount: ckbToShannons(positional[0]) } : {}),
         });
-        let opening = await session.client.openChannel({ wallet });
-        console.log(`[open] operation ${opening.operationId} state ${opening.state}`);
-        while (opening.needsWallet) {
-          opening = await session.client.openChannel({ wallet });
-        }
-        const ready = await waitForChannelReady(
-          session.client,
-          { operationId: opening.operationId },
-          { timeoutMs: 600_000 },
-        );
+        const ready = await openChannelAndWait(session.client, {
+          wallet,
+          timeoutMs: 600_000,
+        });
         console.log('[open] channel ready');
         print(ready);
         break;
@@ -259,13 +255,7 @@ async function main() {
       case 'close': {
         const channelId = positional[0] as `0x${string}` | undefined;
         if (!channelId) throw new Error('Usage: close <channelId>');
-        const closing = await session.client.closeChannel(channelId);
-        console.log(`[close] requested, state ${closing.state}`);
-        const closed = await waitForChannel(
-          session.client,
-          { channelId, until: (c) => c.closed },
-          { timeoutMs: 600_000 },
-        );
+        const closed = await closeChannelAndWait(session.client, channelId, { timeoutMs: 600_000 });
         console.log('[close] channel closed and refunds verified');
         print(closed);
         break;
@@ -274,7 +264,7 @@ async function main() {
         console.error(`Unknown command: ${command}`);
         process.exitCode = 1;
     }
-    await session.client.cleanup();
+    await session.close();
   }
 
   await mockNode?.close();

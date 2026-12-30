@@ -293,3 +293,40 @@ open unpaid invoice. The close transaction was
 
 Set `LSP_WALLET_ARTIFACTS` when running the Playwright script to capture the
 funding and payment approvals and the restored desktop and mobile wallet.
+
+## Round 3: Productizing example glue back into the SDK
+
+Auditing `examples/lsp-tenant-demo` and `examples/lsp-web-wallet` showed that
+most of the security-critical application code (plain-CKB funding verification,
+tenant & CKB JSON-RPC proxies, and React activity/readiness state machines)
+still lived in example files rather than the published packages. That glue has
+now been promoted into `@fiber-pay/lsp`, `@fiber-pay/lsp/server`, and
+`@fiber-pay/react/lsp`, and both examples have been refactored onto the new APIs:
+
+- **Funding wallet primitives (`@fiber-pay/lsp`)**: `createPlainCkbFundingWallet`,
+  `verifyPlainCkbFundingTransaction`, `buildPlainCkbFundingTerms`,
+  `fetchLspFundingPolicy` (with JSON codec), and `resolveSecp256k1FundingDep`
+  decouple UTXO/terms/fee/owner verification and single-use approval binding
+  from `@ckb-ccc/core`, shrinking both example wallets by >55% while sharing one
+  audited verification path.
+- **Complete browser backend kit (`@fiber-pay/lsp/server`)**: added
+  `createLspRpcProxyHandler` (12-method tenant allowlist + constant-time
+  operator-token passthrough block + 5xx redaction) and
+  `createCkbRpcProxyHandler` (4-method read-only allowlist + server-side header
+  injection + non-2xx redaction), plus multi-origin, custom rejection status,
+  and `onError` hooks on `createTenantRegistrationHandler`.
+- **React activity & session ergonomics (`@fiber-pay/react/lsp`)**: added
+  `useHostedLspActivity` (sequential `listChannels()` → `listPayments()` sync,
+  version-ordered event reconciliation, `readyChannel` / `openingChannel` /
+  `closingChannel`, balances, `canTransact`, `canCloseChannel`) and upgraded
+  `useHostedLsp` with precomputed `confirmation.summary`, `tenantId` passthrough,
+  in-session `refreshCredential`, and stable callback identities.
+- **Core reliability fixes (`@fiber-pay/lsp`)**: fixed `waitForChannel` /
+  `waitForPayment` ignoring inline `timeoutMs`, added `AbortSignal`,
+  `waitForChannelClosed`, `openChannelAndWait`, `closeChannelAndWait`,
+  structured `FiberLspError` codes and `close()` / `Symbol.asyncDispose` on
+  `connectTenant`, server error detail extraction in
+  `createHttpTenantRegistration`, front-loaded `parseFiberLspConfig` validation,
+  `FileStorage` unlock deduplication / key zeroization / ownerless lock
+  recovery, and expanded `startMockLspNode` (`node_info`, `lsp_get_status`,
+  `revokeTokens`, custom `handlers`).
