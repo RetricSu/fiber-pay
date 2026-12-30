@@ -1,7 +1,14 @@
 import { FiberLspEvent } from 'fiber-lsp-sdk';
-import type { ChannelInfo, FiberLspClient, PaymentInfo } from 'fiber-lsp-sdk';
-import { describe, expect, it } from 'vitest';
-import { waitForChannelReady, waitForPayment } from '../src/waiters.js';
+import type { ChannelInfo, FiberLspClient, FundingWallet, PaymentInfo } from 'fiber-lsp-sdk';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  closeChannelAndWait,
+  openChannelAndWait,
+  waitForChannel,
+  waitForChannelClosed,
+  waitForChannelReady,
+  waitForPayment,
+} from '../src/waiters.js';
 
 type Listener = (value: never) => void;
 
@@ -164,5 +171,103 @@ describe('waitForPayment', () => {
     // Outlive the would-be timeout: a TDZ crash here would be an uncaught
     // exception that fails the whole test run.
     await new Promise((resolve) => setTimeout(resolve, 80));
+  });
+
+  it('honors timeoutMs and signal passed on the match options object', async () => {
+    const { client } = fakeClient();
+    await expect(waitForPayment(client, { operationId: 'pay-1', timeoutMs: 25 })).rejects.toMatchObject(
+      { code: 'NOT_READY' },
+    );
+
+    const controller = new AbortController();
+    const waiting = waitForPayment(client, { operationId: 'pay-1', signal: controller.signal });
+    controller.abort('user cancelled');
+    await expect(waiting).rejects.toMatchObject({ code: 'REJECTED' });
+  });
+
+  it('fails fast when neither paymentHash nor operationId is provided', async () => {
+    const { client } = fakeClient();
+    await expect(waitForPayment(client, {})).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+});
+
+describe('waitForChannel / waitForChannelClosed / lifecycle helpers', () => {
+  it('honors timeoutMs passed on the match object and fails fast on empty matcher', async () => {
+    const { client } = fakeClient();
+    await expect(waitForChannel(client, {})).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(waitForChannel(client, { operationId: 'op-1', timeoutMs: 25 })).rejects.toMatchObject(
+      { code: 'NOT_READY' },
+    );
+  });
+
+  it('rejects immediately when signal is already aborted', async () => {
+    const { client } = fakeClient();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      waitForChannelReady(client, { operationId: 'op-1' }, { signal: controller.signal }),
+    ).rejects.toMatchObject({ code: 'REJECTED' });
+  });
+
+  it('waitForChannelClosed resolves when channel.closed becomes true', async () => {
+    const { client, emit } = fakeClient();
+    const channelId = `0x${'44'.repeat(32)}` as const;
+    const waiting = waitForChannelClosed(client, { channelId });
+    emit(FiberLspEvent.ChannelChanged, channel({ channelId, state: 'ShuttingDown', version: 2 }));
+    emit(
+      FiberLspEvent.ChannelChanged,
+      channel({ channelId, state: 'Closed', closed: true, version: 3 }),
+    );
+    await expect(waiting).resolves.toMatchObject({ closed: true, version: 3 });
+  });
+
+  it('openChannelAndWait steps through needsWallet and waits for ready', async () => {
+    const { client, emit } = fakeClient();
+    const openChannel = vi
+      .fn()
+      .mockResolvedValueOnce(channel({ operationId: 'op-open', needsWallet: true, version: 1 }))
+      .mockResolvedValueOnce(channel({ operationId: 'op-open', needsWallet: false, version: 2 }));
+    (client as unknown as { openChannel: typeof openChannel }).openChannel = openChannel;
+
+    const wallet = {} as FundingWallet;
+    const promise = openChannelAndWait(client, { wallet, newChannel: true, timeoutMs: 500 });
+    await vi.waitFor(() => expect(openChannel).toHaveBeenCalledTimes(2));
+    expect(openChannel).toHaveBeenNthCalledWith(1, { wallet, newChannel: true });
+    expect(openChannel).toHaveBeenNthCalledWith(2, { wallet });
+
+    emit(
+      FiberLspEvent.ChannelChanged,
+      channel({ operationId: 'op-open', ready: true, version: 3 }),
+    );
+    await expect(promise).resolves.toMatchObject({ operationId: 'op-open', ready: true });
+  });
+
+  it('openChannelAndWait guards against infinite needsWallet loops', async () => {
+    const { client } = fakeClient();
+    const openChannel = vi
+      .fn()
+      .mockResolvedValue(channel({ operationId: 'op-stuck', needsWallet: true }));
+    (client as unknown as { openChannel: typeof openChannel }).openChannel = openChannel;
+    await expect(
+      openChannelAndWait(client, { wallet: {} as FundingWallet, maxWalletSteps: 3 }),
+    ).rejects.toMatchObject({ code: 'NOT_READY' });
+    expect(openChannel).toHaveBeenCalledTimes(3);
+  });
+
+  it('closeChannelAndWait initiates close and waits until closed', async () => {
+    const { client, emit } = fakeClient();
+    const channelId = `0x${'55'.repeat(32)}` as const;
+    const closeChannel = vi
+      .fn()
+      .mockResolvedValue(channel({ operationId: 'op-close', channelId, state: 'ShuttingDown' }));
+    (client as unknown as { closeChannel: typeof closeChannel }).closeChannel = closeChannel;
+
+    const promise = closeChannelAndWait(client, channelId, { timeoutMs: 500 });
+    await vi.waitFor(() => expect(closeChannel).toHaveBeenCalledWith(channelId));
+    emit(
+      FiberLspEvent.ChannelChanged,
+      channel({ operationId: 'op-close', channelId, state: 'Closed', closed: true, version: 2 }),
+    );
+    await expect(promise).resolves.toMatchObject({ channelId, closed: true });
   });
 });

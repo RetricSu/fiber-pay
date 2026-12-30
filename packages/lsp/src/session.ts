@@ -5,6 +5,7 @@ import type {
   TenantInfo,
   TenantRegistration,
 } from 'fiber-lsp-sdk';
+import { FiberLspError } from 'fiber-lsp-sdk';
 
 export interface ConnectTenantOptions {
   fiberLsp: FiberLspConfig;
@@ -15,6 +16,11 @@ export interface ConnectTenantOptions {
    * an explicit tenantId is required. Otherwise a new tenant is registered.
    */
   tenantId?: string;
+  /**
+   * Force credential re-registration even when the stored tenant reports
+   * `credentialStatus === 'available'` (for example after token revocation).
+   */
+  forceRefresh?: boolean;
 }
 
 export interface TenantSession {
@@ -22,6 +28,8 @@ export interface TenantSession {
   client: FiberLspClient;
   /** True when an existing tenant was restored instead of newly registered. */
   restored: boolean;
+  /** Alias for `client.cleanup()`. Also wired to `Symbol.asyncDispose` when supported. */
+  close(): Promise<void>;
 }
 
 /**
@@ -65,12 +73,16 @@ export async function connectTenant(
   if (options.tenantId) {
     existing = tenants.find((t) => t.tenantId === options.tenantId);
     if (!existing) {
-      throw new Error(`Unknown tenantId ${options.tenantId}: not found in storage`);
+      throw new FiberLspError(
+        'NOT_FOUND',
+        `Unknown tenantId ${options.tenantId}: not found in storage`,
+      );
     }
   } else {
     const matches = tenants.filter((t) => sameLspBinding(t.fiberLsp, options.fiberLsp));
     if (matches.length > 1) {
-      throw new Error(
+      throw new FiberLspError(
+        'CONFLICT',
         `Multiple stored tenants match this LSP binding (${matches
           .map((t) => t.tenantId)
           .join(', ')}); pass an explicit tenantId`,
@@ -82,7 +94,8 @@ export async function connectTenant(
   if (existing && !sameLspBinding(existing.fiberLsp, options.fiberLsp)) {
     // Validate BEFORE any mutation (setWebSocketUrl): a conflicting request
     // must fail without leaving side effects on the stored tenant.
-    throw new Error(
+    throw new FiberLspError(
+      'CONFLICT',
       `Tenant ${existing.tenantId} is bound to a different LSP or network; ` +
         'a tenant cannot change its LSP or network',
     );
@@ -100,9 +113,21 @@ export async function connectTenant(
         registration: options.registration,
         // Expired/invalid credentials are refreshed in place, keeping the
         // tenant identity, channels, and history.
-        refresh: existing.credentialStatus !== 'available',
+        refresh: options.forceRefresh === true || existing.credentialStatus !== 'available',
       })
     : await lsp.setup({ fiberLsp: options.fiberLsp, registration: options.registration });
 
-  return { tenant, client: lsp.createClient(tenant.tenantId), restored: existing !== undefined };
+  const client = lsp.createClient(tenant.tenantId);
+  const close = () => client.cleanup();
+  const session: TenantSession = {
+    tenant,
+    client,
+    restored: existing !== undefined,
+    close,
+  };
+  const asyncDispose = Reflect.get(Symbol, 'asyncDispose');
+  if (typeof asyncDispose === 'symbol') {
+    Object.defineProperty(session, asyncDispose, { value: close, enumerable: false });
+  }
+  return session;
 }

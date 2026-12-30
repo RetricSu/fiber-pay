@@ -117,4 +117,37 @@ describe('createCkbRpcChainProvider', () => {
     });
     await expect(provider.getMedianTime?.(NETWORK)).resolves.toBe('0x18bcfe573c0');
   });
+
+  it('forwards custom headers and surfaces FiberLspError codes for HTTP and RPC errors', async () => {
+    let capturedAuth: string | null = null;
+    const provider = createCkbRpcChainProvider({
+      rpcUrl: 'http://localhost:8114',
+      headers: async () => ({ authorization: 'Bearer api-key' }),
+      fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+        capturedAuth = (init?.headers as Record<string, string>)?.authorization ?? null;
+        return new Response(
+          JSON.stringify({ id: 1, jsonrpc: '2.0', error: { code: -32600, message: 'bad req' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    await expect(provider.getMedianTime?.(NETWORK)).rejects.toMatchObject({ code: 'RPC' });
+    expect(capturedAuth).toBe('Bearer api-key');
+
+    const httpErrorProvider = createCkbRpcChainProvider({
+      rpcUrl: 'http://localhost:8114',
+      fetch: (async () => new Response('down', { status: 503 })) as typeof fetch,
+    });
+    await expect(httpErrorProvider.getMedianTime?.(NETWORK)).rejects.toMatchObject({
+      code: 'NETWORK',
+    });
+
+    const nonObjectProvider = createCkbRpcChainProvider({
+      rpcUrl: 'http://localhost:8114',
+      fetch: (async () => new Response('null', { status: 200 })) as typeof fetch,
+    });
+    await expect(nonObjectProvider.getMedianTime?.(NETWORK)).rejects.toMatchObject({
+      code: 'RPC',
+    });
+  });
 });

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -143,5 +143,71 @@ describe('FileStorage', () => {
         { key: 'a', value: 2 },
       ]),
     ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
+  it('deduplicates concurrent unlock calls and aborts cleanly if locked mid-unlock', async () => {
+    let resolvePassword!: (value: string) => void;
+    const onUnlock = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolvePassword = resolve;
+        }),
+    );
+    const storage = new FileStorage({ dir, onUnlock });
+    const first = storage.unlock();
+    const second = storage.unlock();
+    await vi.waitFor(() => expect(onUnlock).toHaveBeenCalledTimes(1));
+    resolvePassword('pw');
+    await Promise.all([first, second]);
+    expect(onUnlock).toHaveBeenCalledTimes(1);
+    expect(storage.isLocked()).toBe(false);
+
+    storage.lock();
+    expect(storage.isLocked()).toBe(true);
+
+    // Locking while unlock is still pending must reject, leave storage locked,
+    // and allow a subsequent unlock to succeed cleanly without latching onto the stale promise.
+    const pending = storage.unlock();
+    await vi.waitFor(() => expect(onUnlock).toHaveBeenCalledTimes(2));
+    const staleResolve = resolvePassword;
+    storage.lock();
+    const retry = storage.unlock();
+    await vi.waitFor(() => expect(onUnlock).toHaveBeenCalledTimes(3));
+    const freshResolve = resolvePassword;
+    staleResolve('pw');
+    freshResolve('pw');
+    await expect(pending).rejects.toMatchObject({ code: 'LOCKED' });
+    await expect(retry).resolves.toBeUndefined();
+    expect(storage.isLocked()).toBe(false);
+  });
+
+  it('recovers from an ownerless stale lock directory before lockTimeoutMs expires', async () => {
+    const lockPath = join(dir, 'locks', 'stale-job.lock');
+    await mkdir(lockPath, { recursive: true });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    const storage = new FileStorage({
+      dir,
+      onUnlock: () => 'pw',
+      lockTimeoutMs: 500,
+      ownerlessLockStaleMs: 30,
+    });
+    const ran = await storage.withLock('stale-job', async () => 'acquired');
+    expect(ran).toBe('acquired');
+    const files = await readdir(join(dir, 'locks'));
+    expect(files).toEqual([]);
+  });
+
+  it('scales default ownerlessLockStaleMs when lockTimeoutMs is small and rejects invalid bounds', () => {
+    expect(() => new FileStorage({ dir, onUnlock: () => 'pw', lockTimeoutMs: 1_000 })).not.toThrow();
+    expect(
+      () =>
+        new FileStorage({
+          dir,
+          onUnlock: () => 'pw',
+          lockTimeoutMs: 100,
+          ownerlessLockStaleMs: 200,
+        }),
+    ).toThrow(/ownerlessLockStaleMs/);
   });
 });

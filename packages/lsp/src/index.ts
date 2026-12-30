@@ -36,11 +36,19 @@ export {
 export type { ConnectTenantOptions, TenantSession } from './session.js';
 export { connectTenant } from './session.js';
 export type {
+  OpenChannelAndWaitOptions,
   WaitForChannelOptions,
   WaitForPaymentOptions,
   WaitOptions,
 } from './waiters.js';
-export { waitForChannel, waitForChannelReady, waitForPayment } from './waiters.js';
+export {
+  closeChannelAndWait,
+  openChannelAndWait,
+  waitForChannel,
+  waitForChannelClosed,
+  waitForChannelReady,
+  waitForPayment,
+} from './waiters.js';
 
 /** Upstream fnn release this package's LSP protocol support targets. */
 export const LSP_TARGET_FNN_VERSION = 'v0.11.0-rc1';
