@@ -314,6 +314,11 @@ export class FileStorage implements Storage {
           else store.records[change.key] = deserialize(serialize(change.value));
         }
         for (const root of roots) {
+          if (store.roots[root.tenantId]) {
+            throw new FiberLspError('CONFLICT', `Root key already exists for ${root.tenantId}`);
+          }
+        }
+        for (const root of roots) {
           const dataKey = await this.ensureUnlocked();
           store.roots[root.tenantId] = seal(dataKey, Buffer.from(root.key));
         }

@@ -64,6 +64,12 @@ describe('FileStorage', () => {
     expect(storage.isLocked()).toBe(true);
     expect(await storage.getRootKey(tenantId)).toEqual(key);
     expect(storage.isLocked()).toBe(false);
+
+    // Overwriting an existing root key must fail with CONFLICT (matching MemoryStorage/BrowserStorage).
+    await expect(
+      storage.commit([], [{ tenantId, key: new Uint8Array(32).fill(9) }]),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await storage.getRootKey(tenantId)).toEqual(key);
   });
 
   it('notifies lock listeners only on lock(), matching SDK semantics', async () => {

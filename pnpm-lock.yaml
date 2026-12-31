@@ -402,6 +402,10 @@ importers:
       fiber-lsp-sdk:
         specifier: 0.1.1
         version: 0.1.1
+    devDependencies:
+      '@ckb-ccc/core':
+        specifier: 1.14.0
+        version: 1.14.0(typescript@5.9.3)
 
   packages/node:
     dependencies:
@@ -5944,8 +5948,8 @@ snapshots:
       bs58check: 4.0.0
       buffer: 6.0.3
       ethers: 6.17.0
-      isomorphic-ws: 5.0.0(ws@8.21.0)
-      ws: 8.21.0
+      isomorphic-ws: 5.0.0(ws@8.23.1)
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - encoding
@@ -8548,9 +8552,9 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  isomorphic-ws@5.0.0(ws@8.21.0):
+  isomorphic-ws@5.0.0(ws@8.23.1):
     dependencies:
-      ws: 8.21.0
+      ws: 8.23.1
 
   jest-get-type@29.6.3: {}
 
