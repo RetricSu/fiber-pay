@@ -6,7 +6,11 @@ import {
   parseFiberLspConfig,
   shannonsToCkb,
 } from '@fiber-pay/lsp';
-import { useHostedLsp, useHostedLspActivity } from '@fiber-pay/react/lsp';
+import {
+  useHostedLsp,
+  useHostedLspActivity,
+  type UseHostedLspResult,
+} from '@fiber-pay/react/lsp';
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Confirmation } from './Confirmation.js';
 import type { WalletConfig } from './config.js';
@@ -17,7 +21,6 @@ const channelAmountKey = 'web-wallet/funding-amount';
 const invoiceExpirySeconds = 5 * 60;
 const ckb = (value: bigint) => `${shannonsToCkb(value)} CKB`;
 const textError = (error: unknown) => (error instanceof Error ? error.message : String(error));
-type Runtime = ReturnType<typeof useHostedLsp>;
 
 export function App({ config }: { config: WalletConfig }) {
   const chain = useMemo(() => createCkbRpcChainProvider({ rpcUrl: '/api/ckb' }), []);
@@ -147,8 +150,8 @@ function UnlockedWallet({
   funding,
   chain,
 }: {
-  runtime: Runtime;
-  wallet: NonNullable<Runtime['wallet']>;
+  runtime: UseHostedLspResult;
+  wallet: NonNullable<UseHostedLspResult['wallet']>;
   network: FiberLspConfig['network'];
   funding: WalletConfig['funding'];
   chain: ReturnType<typeof createCkbRpcChainProvider>;
@@ -169,7 +172,7 @@ function UnlockedWallet({
     canCloseChannel,
     trackChannel,
     trackPayment,
-  } = useHostedLspActivity({ client, connected });
+  } = useHostedLspActivity(runtime);
   const [account, setAccount] = useState<Awaited<ReturnType<typeof createFundingAccount>>>();
   const [busy, setBusy] = useState(false);
   const working = useRef(false);

@@ -41,15 +41,16 @@ import {
   createCkbRpcChainProvider,
   createFiberLsp,
   createHttpTenantRegistration,
+  createInvoiceAndWait,
   createOperatorTenantRegistration,
   type FiberLspClient,
   type FiberLspConfig,
   FiberLspEvent,
   openChannelAndWait,
   parseFiberLspConfig,
+  payInvoiceAndWait,
   shannonsToCkb,
   type TenantRegistration,
-  waitForPayment,
 } from '@fiber-pay/lsp';
 import { FileStorage } from '@fiber-pay/lsp/node';
 import { startMockLspNode } from '@fiber-pay/lsp/testing';
@@ -213,19 +214,17 @@ async function main() {
       case 'receive': {
         const amount = ckbToShannons(positional[0] ?? '1');
         const channelId = await pickReadyChannel(session.client);
-        const { invoice, paymentHash } = await session.client.createInvoice({
+        const paid = await createInvoiceAndWait(session.client, {
           channelId,
           amount,
           description: 'fiber-pay lsp dogfood demo',
+          timeoutMs: Number(process.env.RECEIVE_TIMEOUT_MS ?? 300_000),
+          onInvoice: ({ invoice }) => {
+            console.log(`[receive] invoice for ${shannonsToCkb(amount)} CKB:`);
+            console.log(invoice);
+            console.log('[receive] waiting for payment ...');
+          },
         });
-        console.log(`[receive] invoice for ${shannonsToCkb(amount)} CKB:`);
-        console.log(invoice);
-        console.log('[receive] waiting for payment ...');
-        const paid = await waitForPayment(
-          session.client,
-          { paymentHash },
-          { timeoutMs: Number(process.env.RECEIVE_TIMEOUT_MS ?? 300_000) },
-        );
         console.log('[receive] payment settled');
         print(paid);
         break;
@@ -238,16 +237,12 @@ async function main() {
         console.log(
           `[pay] paying ${parsed.amount != null ? shannonsToCkb(parsed.amount) : '?'} CKB from channel ${channelId}`,
         );
-        const sent = await session.client.payInvoice({
+        const donePayment = await payInvoiceAndWait(session.client, {
           channelId,
           invoice,
           maxFee: ckbToShannons(process.env.MAX_FEE_CKB ?? '1'),
+          timeoutMs: 300_000,
         });
-        const donePayment = await waitForPayment(
-          session.client,
-          { operationId: sent.operationId },
-          { timeoutMs: 300_000 },
-        );
         console.log('[pay] payment complete');
         print(donePayment);
         break;

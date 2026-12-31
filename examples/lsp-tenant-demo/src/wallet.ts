@@ -14,13 +14,13 @@ import {
   createCkbRpcChainProvider,
   createPlainCkbFundingWallet,
   FiberLspError,
-  type FundingWallet,
   fetchLspFundingPolicy,
+  type FundingWallet,
   type Hex,
   resolveSecp256k1FundingDep,
-  SHANNONS_PER_CKB,
-  type Script,
   sameScript,
+  type Script,
+  SHANNONS_PER_CKB,
 } from '@fiber-pay/lsp';
 
 const execute = promisify(execFile);
@@ -131,7 +131,6 @@ export async function createDevnetWallet(options: DevnetWalletOptions): Promise<
     minimumFundingAmount: policy.minimumFundingAmount,
     fundingLockScript: account.lockScript,
     fundingLockScriptCellDeps: [defaultLockDep],
-    allowedCellDeps: [defaultLockDep],
     counterpartyLock: policy.counterpartyLock,
     chain,
     sign: async (tx) => {

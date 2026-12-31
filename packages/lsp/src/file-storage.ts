@@ -357,7 +357,13 @@ export class FileStorage implements Storage {
         acquired = true;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        if (await this.isStaleLock(lockPath)) {
+        const lockState = await this.inspectLock(lockPath);
+        if (lockState === 'vanished') {
+          // Already released by the previous holder — retry mkdir directly without
+          // calling rm(), which could otherwise delete a fresh lock acquired in between.
+          continue;
+        }
+        if (lockState === 'stale') {
           await rm(lockPath, { recursive: true, force: true });
           continue;
         }
@@ -379,7 +385,7 @@ export class FileStorage implements Storage {
     }
   }
 
-  private async isStaleLock(lockPath: string): Promise<boolean> {
+  private async inspectLock(lockPath: string): Promise<'held' | 'stale' | 'vanished'> {
     try {
       const owner = deserialize<{ pid?: number }>(
         await readFile(join(lockPath, 'owner.json'), 'utf8'),
@@ -387,22 +393,22 @@ export class FileStorage implements Storage {
       if (Number.isInteger(owner.pid) && (owner.pid as number) > 0) {
         try {
           process.kill(owner.pid as number, 0);
-          return false; // owner alive
+          return 'held'; // owner alive
         } catch (error) {
-          return (error as NodeJS.ErrnoException).code === 'ESRCH';
+          return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'stale' : 'held';
         }
       }
       // Malformed owner record without a PID: fall back to age-based staleness.
       const info = await stat(lockPath);
-      return Date.now() - info.mtimeMs > this.ownerlessLockStaleMs;
+      return Date.now() - info.mtimeMs > this.ownerlessLockStaleMs ? 'stale' : 'held';
     } catch {
       // No owner file yet (or crashed between mkdir and writing owner.json):
       // treat as stale once older than ownerlessLockStaleMs (< lockTimeoutMs).
       try {
         const info = await stat(lockPath);
-        return Date.now() - info.mtimeMs > this.ownerlessLockStaleMs;
+        return Date.now() - info.mtimeMs > this.ownerlessLockStaleMs ? 'stale' : 'held';
       } catch {
-        return true; // lock vanished between mkdir and stat
+        return 'vanished';
       }
     }
   }
