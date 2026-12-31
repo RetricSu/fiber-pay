@@ -1,27 +1,28 @@
 /**
  * Devnet FundingWallet for the dogfood demo. It funds channel opens from a
- * preset offckb devnet account and delegates all plain-CKB transaction
- * verification to `@fiber-pay/lsp`'s `createPlainCkbFundingWallet`.
+ * preset offckb devnet account and delegates plain-CKB verification and CCC
+ * secp256k1 signing to `@fiber-pay/lsp/ccc`.
  *
  * DEVNET ONLY: reads private keys from the local offckb installation.
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ccc } from '@ckb-ccc/core';
-import { JsonRpcTransformers } from '@ckb-ccc/core/advanced';
 import {
   type ChainProvider,
   createCkbRpcChainProvider,
-  createPlainCkbFundingWallet,
   FiberLspError,
   fetchLspFundingPolicy,
   type FundingWallet,
   type Hex,
-  resolveSecp256k1FundingDep,
   sameScript,
   type Script,
   SHANNONS_PER_CKB,
 } from '@fiber-pay/lsp';
+import {
+  createCccSecp256k1FundingWallet,
+  resolveCccSecp256k1FundingDep,
+} from '@fiber-pay/lsp/ccc';
 
 const execute = promisify(execFile);
 
@@ -117,47 +118,26 @@ export async function createDevnetWallet(options: DevnetWalletOptions): Promise<
       ? policy.minimumFundingAmount
       : 1000n * SHANNONS_PER_CKB);
 
-  const { cellDep: defaultLockDep } = await resolveSecp256k1FundingDep({
+  const client = new ccc.ClientPublicTestnet({ url: options.ckbRpcUrl, fallbacks: [] });
+  const { cellDep: defaultLockDep } = await resolveCccSecp256k1FundingDep({
+    client,
     ckbRpcUrl: options.ckbRpcUrl,
-    verifyGenesisLockType: (typeScript) =>
-      JsonRpcTransformers.scriptTo(typeScript).hash() === account.lockScript.code_hash,
   });
-
   const chain = options.chain ?? createCkbRpcChainProvider({ rpcUrl: options.ckbRpcUrl });
 
-  return createPlainCkbFundingWallet({
-    fundingAmount,
-    remoteFundingAmount: policy.remoteFundingAmount,
-    minimumFundingAmount: policy.minimumFundingAmount,
-    fundingLockScript: account.lockScript,
+  return createCccSecp256k1FundingWallet({
+    client,
+    lockScript: account.lockScript,
     fundingLockScriptCellDeps: [defaultLockDep],
-    counterpartyLock: policy.counterpartyLock,
+    policy,
+    fundingAmount,
     chain,
-    sign: async (tx) => {
+    getPrivateKey: async () => {
       const withKey = (await readOffckbAccounts(true)).find((a) => a.index === accountIndex);
       if (!withKey?.privateKey || !sameScript(withKey.lockScript, account.lockScript)) {
         throw new FiberLspError('AUTH', 'offckb wallet binding has changed');
       }
-      const client = new ccc.ClientPublicTestnet({ url: options.ckbRpcUrl, fallbacks: [] });
-      const lock = JsonRpcTransformers.scriptTo(account.lockScript);
-      // Restrict signing to this exact default-lock group; no ACP lookup or
-      // public-network fallback.
-      class LocalSigner extends ccc.SignerCkbPrivateKey {
-        override getRelatedScripts() {
-          return Promise.resolve([{ script: lock, cellDeps: [] }]);
-        }
-      }
-      const signer = new LocalSigner(client, withKey.privateKey);
-      if (ccc.hashCkb(signer.publicKey).slice(0, 42) !== account.lockScript.args) {
-        throw new FiberLspError('AUTH', 'offckb private key does not match the linked address');
-      }
-      const cccTx = JsonRpcTransformers.transactionTo({
-        ...tx,
-        outputs: tx.outputs.map((output) => ({ ...output, type: output.type ?? undefined })),
-      });
-      await cccTx.prepareSighashAllWitness(lock, 65, client);
-      const signed = await signer.signOnlyTransaction(cccTx);
-      return { ...tx, witnesses: signed.witnesses as Hex[] };
+      return withKey.privateKey;
     },
   });
 }

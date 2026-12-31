@@ -25,6 +25,7 @@ driven by dogfooding real consumers (see
 | `createHttpTenantRegistration` / `createOperatorTenantRegistration` | Tenant registration via your backend over JSON HTTP (surfacing server error details), or direct operator-token registration for devnet/testnet tooling. |
 | `createTenantRegistrationHandler` / `createLspRpcProxyHandler` / `createCkbRpcProxyHandler` (from `@fiber-pay/lsp/server`) | Web-Fetch backend kit for browser wallets: origin/method allowlists, opt-in CORS (`cors: true`), bounded single JSON-RPC 2.0 parsing, custom authorization rejections, constant-time `forbiddenTokens` guard against operator-token passthrough, `onError` observability, and redacted upstream errors. |
 | `createPlainCkbFundingWallet` / `verifyPlainCkbFundingTransaction` / `buildPlainCkbFundingTerms` | Signer-agnostic plain-CKB external funding verification and wallet builder (terms re-verification, live plain-CKB UTXO checks, owner/change separation, `counterpartyCellDeps` support for JoyID/Passkey/Omnilock, fee/debit caps, TOCTOU snapshot & single-use approval binding, storage lock guard, post-sign raw-tx immutability check). |
+| `@fiber-pay/lsp/ccc` | Optional `@ckb-ccc/core` adapter (optional peerDependency): `createCccPlainCkbFundingWallet` for JoyID/Passkey/OmniLock/CCC signers (auto-resolving lock & counterparty cell deps), `createCccStorageFundingAccount` for encrypted `BrowserStorage`/`FileStorage` secp256k1 accounts, plus `createCccSecp256k1FundingWallet`, `signCccSecp256k1FundingTransaction`, and `resolveCccSecp256k1FundingDep`. |
 | `fetchLspFundingPolicy` / `resolveSecp256k1FundingDep` | Fetch LSP `node_info` counterparty lock & auto-accept funding limits (with JSON codec) and resolve the CKB genesis secp256k1 `dep_group` CellDep over plain JSON-RPC. |
 | `describeConfirmation(request, options?)` | Format signer-verified operations, exact amounts, fee caps, peer, channel, and risk warnings for user approval UIs. |
 | `createCkbRpcChainProvider({ rpcUrl })` | Ready-made `ChainProvider` over any trusted CKB JSON-RPC endpoint (committed-only txs, spent-input resolution, median time, custom `headers`, `timeoutMs`). |
@@ -168,6 +169,45 @@ await payInvoiceAndWait(session.client, {
 // Cooperatively close and wait until both refunds verify on chain.
 await closeChannelAndWait(session.client, ready.channelId!, { timeoutMs: 600_000 });
 ```
+
+### Using `@fiber-pay/lsp/ccc` (optional `@ckb-ccc/core` adapter)
+
+If your app uses `@ckb-ccc/core` (JoyID, Passkey, MetaMask/OmniLock, UTXO Global,
+or an encrypted browser/Node funding key), import from `@fiber-pay/lsp/ccc` to
+skip all CCC witness/dep boilerplate:
+
+```ts
+import { ckbToShannons, openChannelAndWait } from '@fiber-pay/lsp';
+import {
+  createCccPlainCkbFundingWallet,
+  createCccStorageFundingAccount,
+} from '@fiber-pay/lsp/ccc';
+
+// Option A: Any connected CCC Signer (JoyID, Passkey, OmniLock, etc.)
+// Automatically resolves lock cell deps and counterpartyCellDeps.
+const signerWallet = await createCccPlainCkbFundingWallet({
+  signer: cccSigner,
+  policy, // LspFundingPolicy or LspFundingPolicyJson from your backend
+  fundingAmount: ckbToShannons('1000'),
+  chain,
+});
+
+// Option B: Encrypted secp256k1 account stored inside BrowserStorage / FileStorage
+const account = await createCccStorageFundingAccount({
+  storage: wallet.storage,
+  chain,
+  // Browser same-origin proxy (use an absolute URL such as process.env.CKB_RPC_URL in Node.js)
+  ckbRpcUrl: new URL('/api/ckb', location.origin).href,
+  policy,
+});
+console.log('Deposit CKB to:', account.address);
+const ready = await openChannelAndWait(wallet.client, {
+  wallet: account.createWallet(ckbToShannons('1000')),
+});
+```
+
+`@ckb-ccc/core` is an optional peer dependency imported only by
+`@fiber-pay/lsp/ccc`, so non-CCC apps never bundle it.
 
 ## Hosted LSP in a browser
 

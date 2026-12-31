@@ -300,15 +300,21 @@ Auditing `examples/lsp-tenant-demo` and `examples/lsp-web-wallet` showed that
 most of the security-critical application code (plain-CKB funding verification,
 tenant & CKB JSON-RPC proxies, and React activity/readiness state machines)
 still lived in example files rather than the published packages. That glue has
-now been promoted into `@fiber-pay/lsp`, `@fiber-pay/lsp/server`, and
-`@fiber-pay/react/lsp`, and both examples have been refactored onto the new APIs:
+now been promoted into `@fiber-pay/lsp`, `@fiber-pay/lsp/ccc`,
+`@fiber-pay/lsp/server`, and `@fiber-pay/react/lsp`, and both examples have
+been refactored onto the new APIs:
 
-- **Funding wallet primitives (`@fiber-pay/lsp`)**: `createPlainCkbFundingWallet`,
-  `verifyPlainCkbFundingTransaction`, `buildPlainCkbFundingTerms`,
-  `fetchLspFundingPolicy` (with JSON codec), and `resolveSecp256k1FundingDep`
-  decouple UTXO/terms/fee/owner verification and single-use approval binding
-  from `@ckb-ccc/core`, shrinking both example wallets by >55% while sharing one
-  audited verification path.
+- **Funding wallet primitives (`@fiber-pay/lsp` & `@fiber-pay/lsp/ccc`)**:
+  `createPlainCkbFundingWallet`, `verifyPlainCkbFundingTransaction`,
+  `buildPlainCkbFundingTerms`, `fetchLspFundingPolicy` (with JSON codec), and
+  `resolveSecp256k1FundingDep` decouple UTXO/terms/fee/owner verification and
+  single-use approval binding from `@ckb-ccc/core`; the optional
+  `@fiber-pay/lsp/ccc` subpath adds `createCccPlainCkbFundingWallet` (JoyID /
+  Passkey / OmniLock / CCC signers with automatic `counterpartyCellDeps`),
+  `createCccStorageFundingAccount`, `createCccSecp256k1FundingWallet`,
+  `signCccSecp256k1FundingTransaction`, and `resolveCccSecp256k1FundingDep`,
+  shrinking `examples/lsp-web-wallet/src/funding-wallet.ts` from 209 lines to
+  16 lines while sharing one audited verification and signing path.
 - **Complete browser backend kit (`@fiber-pay/lsp/server`)**: added
   `createLspRpcProxyHandler` (12-method tenant allowlist + constant-time
   operator-token passthrough block + 5xx redaction) and
