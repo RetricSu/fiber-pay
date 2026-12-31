@@ -1,17 +1,42 @@
 import assert from 'node:assert/strict';
-import type {
-  ConfirmationRequest,
-  ConnectionInfo,
-  CreateFiberLspOptions,
-  Script,
-  TenantRegistration,
+import {
+  type ConfirmationRequest,
+  type ConnectionInfo,
+  type CreateFiberLspOptions,
+  FiberLspError,
+  type Script,
+  type TenantRegistration,
 } from '@fiber-pay/lsp';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type UseHostedLspOptions, useHostedLsp } from '../src/use-hosted-lsp.js';
 
 const mocks = vi.hoisted(() => ({
-  create: vi.fn((options: CreateFiberLspOptions) => options),
+  create: vi.fn((options: CreateFiberLspOptions) => ({
+    options,
+    setup: mocks.setup,
+  })),
+  setup: vi.fn(async (config: { tenantId?: string; refresh?: boolean }) => {
+    if (config.refresh) {
+      mocks.client.credentialsChanged();
+    }
+    return {
+      tenantId: config.tenantId ?? 'browser-tenant',
+      credentialStatus: 'available',
+      updatedAt: 2,
+    };
+  }),
+  connectTenant: vi.fn(async (_lsp: unknown, opts: { tenantId?: string }) => ({
+    client: mocks.client,
+    tenant: { tenantId: opts.tenantId ?? 'browser-tenant', credentialStatus: 'available', updatedAt: 1 },
+    restored: false,
+    close: async () => mocks.client.cleanup(),
+  })),
+  describeConfirmation: vi.fn((request: ConfirmationRequest, opts?: Record<string, unknown>) => ({
+    title: `Confirm ${request.kind}`,
+    fields: [{ label: 'Hosted LSP', value: String(opts?.lspPublicKey ?? '') }],
+    warning: 'Check details',
+  })),
   lock: vi.fn(),
   close: vi.fn(),
   client: {
@@ -48,13 +73,16 @@ vi.mock('@fiber-pay/lsp', () => ({
       return action();
     }
   },
-  connectTenant: async () => ({
-    client: mocks.client,
-    tenant: { tenantId: 'browser-tenant' },
-    restored: false,
-  }),
+  connectTenant: mocks.connectTenant,
   createFiberLsp: mocks.create,
-  FiberLspError: class extends Error {},
+  describeConfirmation: mocks.describeConfirmation,
+  FiberLspError: class extends Error {
+    readonly code: string;
+    constructor(code: string, message: string) {
+      super(message);
+      this.code = code;
+    }
+  },
   FiberLspEvent: { ConnectionChanged: 'connectionChanged', Error: 'error' },
 }));
 
@@ -63,6 +91,7 @@ const script = { code_hash: '0x01', hash_type: 'type', args: '0x' } satisfies Sc
 const options: UseHostedLspOptions = {
   storageName: 'test-wallet',
   confirmationTimeoutMs: timeoutMs,
+  commitmentAsset: 'ckb',
   fiberLsp: {
     rpcUrl: 'https://lsp.example',
     nodePublicKey: 'test-key',
@@ -94,8 +123,11 @@ const request: ConfirmationRequest = {
   details: { requestId: '0x02' },
 };
 
-async function startWallet() {
-  const hook = renderHook(() => useHostedLsp(options));
+async function startWallet(override?: Partial<UseHostedLspOptions>) {
+  const hook = renderHook(
+    (props: UseHostedLspOptions) => useHostedLsp(props),
+    { initialProps: { ...options, ...override } },
+  );
   await act(async () => {
     expect(await hook.result.current.unlock('test-password', registration)).toBe(true);
   });
@@ -103,11 +135,11 @@ async function startWallet() {
 }
 
 function askForApproval() {
-  const options = mocks.create.mock.lastCall?.[0];
-  assert(options);
+  const createOpts = mocks.create.mock.lastCall?.[0];
+  assert(createOpts);
   let answer: boolean | Promise<boolean> | undefined;
   act(() => {
-    answer = options.onConfirm(request);
+    answer = createOpts.onConfirm(request);
   });
   assert(answer !== undefined);
   return answer;
@@ -125,12 +157,21 @@ afterEach(async () => {
 });
 
 describe('useHostedLsp approvals', () => {
-  it('settles a decline once and preserves the paused state until the user resumes', async () => {
+  it('settles a decline once, precomputes confirmation summary, and preserves paused state until resume', async () => {
     const { result } = await startWallet();
     const response = askForApproval();
     const confirmation = result.current.confirmation;
     assert(confirmation);
     expect(confirmation.request).toEqual(request);
+    expect(confirmation.summary).toEqual({
+      title: 'Confirm sign',
+      fields: [{ label: 'Hosted LSP', value: 'test-key' }],
+      warning: 'Check details',
+    });
+    expect(mocks.describeConfirmation).toHaveBeenCalledWith(request, {
+      lspPublicKey: 'test-key',
+      commitmentAsset: 'ckb',
+    });
 
     act(() => confirmation.reject());
     await expect(response).resolves.toBe(false);
@@ -217,5 +258,64 @@ describe('useHostedLsp approvals', () => {
     expect(result.current.connection).toBe('connected');
     emit('disconnected');
     expect(result.current.connection).toBe('disconnected');
+  });
+
+  it('forwards tenantId, supports in-session refreshCredential, and keeps callback refs stable', async () => {
+    const hook = await startWallet({ tenantId: 'explicit-tenant' });
+    expect(mocks.connectTenant).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId: 'explicit-tenant' }),
+    );
+    expect(hook.result.current.wallet?.tenant.tenantId).toBe('explicit-tenant');
+
+    const { unlock, lock, resume, refreshCredential } = hook.result.current;
+    hook.rerender({ ...options, tenantId: 'explicit-tenant', confirmationTimeoutMs: 2000 });
+    expect(hook.result.current.unlock).toBe(unlock);
+    expect(hook.result.current.lock).toBe(lock);
+    expect(hook.result.current.resume).toBe(resume);
+    expect(hook.result.current.refreshCredential).toBe(refreshCredential);
+
+    const newReg: TenantRegistration = { register: vi.fn() };
+    await act(async () => {
+      expect(await hook.result.current.refreshCredential(newReg)).toBe(true);
+    });
+    expect(mocks.setup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: 'explicit-tenant',
+        registration: newReg,
+        refresh: true,
+      }),
+    );
+    expect(hook.result.current.wallet?.tenant.updatedAt).toBe(2);
+    // `lsp.setup({ refresh: true })` (finishRegistration) calls credentialsChanged once;
+    // the hook must not issue a redundant second credentialsChanged() call.
+    expect(mocks.client.credentialsChanged).toHaveBeenCalledTimes(1);
+
+    // Refresh failure surfaces error and structured errorCode for FiberLspError, and null for generic Error.
+    mocks.setup.mockRejectedValueOnce(new FiberLspError('AUTH', 'invalid enrollment code'));
+    await act(async () => {
+      expect(await hook.result.current.refreshCredential(newReg)).toBe(false);
+    });
+    expect(hook.result.current.error).toBe('invalid enrollment code');
+    expect(hook.result.current.errorCode).toBe('AUTH');
+
+    // Non-SDK error with arbitrary .code must not leak into typed errorCode.
+    mocks.setup.mockRejectedValueOnce(Object.assign(new Error('socket reset'), { code: 'ECONNRESET' }));
+    await act(async () => {
+      expect(await hook.result.current.refreshCredential(newReg)).toBe(false);
+    });
+    expect(hook.result.current.error).toBe('socket reset');
+    expect(hook.result.current.errorCode).toBeNull();
+
+    // Resume clears error and errorCode.
+    act(() => hook.result.current.resume());
+    expect(hook.result.current.error).toBeNull();
+    expect(hook.result.current.errorCode).toBeNull();
+
+    // Locked wallet refuses refreshCredential cleanly.
+    act(() => hook.result.current.lock());
+    await act(async () => {
+      expect(await hook.result.current.refreshCredential(newReg)).toBe(false);
+    });
   });
 });

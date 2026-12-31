@@ -1,22 +1,35 @@
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { NetworkConfig } from 'fiber-lsp-sdk';
+import type { Hex, NetworkConfig, Script } from 'fiber-lsp-sdk';
 import { tenantIdFromRootSignerPubkey } from './blake2b.js';
 
 /**
  * In-process mock of the LSP operator node RPC boundary, for tests and
- * offline demos. It implements the small JSON-RPC surface the tenant SDK
- * touches on the zero-channel journey:
+ * offline demos. It implements the JSON-RPC surface the tenant SDK and
+ * operator helpers touch on the zero-channel journey:
  *
  * - `lsp_register_tenant` (privileged, Bearer operator token)
+ * - `node_info`, `lsp_get_status` (Bearer operator token)
  * - `list_channels`, `list_payments` (Bearer tenant access token)
+ * - Optional custom method overrides via `handlers`
  *
  * Channel open/payment protocol flows are NOT simulated — those need a real
  * fnn v0.11.0-rc1 devnet node. Registration proofs are NOT cryptographically
  * verified and replay is not prevented: this is a test double for the
  * transport and lifecycle, not a security model.
  */
+
+export interface MockRpcContext {
+  token: string;
+  tenantId?: string;
+  isOperator: boolean;
+}
+
+export type MockRpcHandler = (
+  params: unknown[],
+  context: MockRpcContext,
+) => unknown | Promise<unknown>;
 
 export interface MockLspNode {
   url: string;
@@ -27,6 +40,8 @@ export interface MockLspNode {
     nodePublicKey: string;
     network: NetworkConfig;
   };
+  /** Revoke all issued tenant tokens, or only those belonging to `tenantId`. */
+  revokeTokens(tenantId?: string): void;
   close(): Promise<void>;
 }
 
@@ -34,12 +49,30 @@ export interface MockLspNodeOptions {
   port?: number;
   /** Milliseconds until issued tenant tokens expire. Default 1 hour. */
   tokenTtlMs?: number;
+  /** Custom default funding lock script reported by `node_info`. */
+  defaultFundingLockScript?: Script;
+  /** Custom auto-accept contribution reported by `node_info` (hex shannons). */
+  autoAcceptFundingAmount?: Hex;
+  /** Custom auto-accept minimum reported by `node_info` (hex shannons). */
+  autoAcceptMinFundingAmount?: Hex;
+  /**
+   * Optional method overrides for any RPC method other than `lsp_register_tenant`.
+   * Invoked after Bearer auth checks.
+   */
+  handlers?: Record<string, MockRpcHandler>;
 }
 
 // Compressed generator point of secp256k1 — always a valid pubkey.
 const NODE_PUBLIC_KEY = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
 
 const SCRIPT_CODE_HASH = `0x${'5e'.repeat(32)}` as const;
+const DEFAULT_FUNDING_LOCK: Script = {
+  code_hash: `0x${'9b'.repeat(32)}`,
+  hash_type: 'type',
+  args: `0x${'aa'.repeat(20)}`,
+};
+const DEFAULT_AUTO_ACCEPT_AMOUNT: Hex = '0x174876e800'; // 1000 CKB
+const DEFAULT_AUTO_ACCEPT_MIN: Hex = '0x174876e800'; // 1000 CKB
 
 function mockNetwork(): NetworkConfig {
   return {
@@ -63,11 +96,16 @@ interface JsonRpcBody {
 export async function startMockLspNode(options: MockLspNodeOptions = {}): Promise<MockLspNode> {
   const operatorToken = `operator-${randomBytes(8).toString('hex')}`;
   const tokenTtlMs = options.tokenTtlMs ?? 3_600_000;
+  const defaultFundingLock = options.defaultFundingLockScript ?? DEFAULT_FUNDING_LOCK;
+  const autoAcceptFundingAmount = options.autoAcceptFundingAmount ?? DEFAULT_AUTO_ACCEPT_AMOUNT;
+  const autoAcceptMinFundingAmount = options.autoAcceptMinFundingAmount ?? DEFAULT_AUTO_ACCEPT_MIN;
+  const customHandlers = options.handlers ?? {};
+
   // Expiry is tracked per access token. Matching fnn v0.11.0-rc1 semantics,
   // re-registration (credential refresh) issues a new token while the old one
-  // stays valid until its own expiry; only epoch revocation would kill it,
-  // which this test double does not model.
+  // stays valid until its own expiry; `revokeTokens()` simulates epoch revocation.
   const tokens = new Map<string, { tenantId: string; expiresAt: number }>();
+  const tenants = new Set<string>();
 
   const server = createServer((req, res) => {
     let body = '';
@@ -97,7 +135,8 @@ export async function startMockLspNode(options: MockLspNodeOptions = {}): Promis
         return;
       }
       const { id, method } = rpc;
-      const params = (rpc.params?.[0] ?? {}) as Record<string, unknown>;
+      const rpcParams = Array.isArray(rpc.params) ? rpc.params : [];
+      const params = (rpcParams[0] ?? {}) as Record<string, unknown>;
 
       if (method === 'lsp_register_tenant') {
         if (bearer !== operatorToken) {
@@ -113,6 +152,7 @@ export async function startMockLspNode(options: MockLspNodeOptions = {}): Promis
         const accessToken = `tenant-${randomBytes(16).toString('hex')}`;
         const expiresAt = Date.now() + tokenTtlMs;
         tokens.set(accessToken, { tenantId, expiresAt });
+        tenants.add(tenantId);
         reply({
           jsonrpc: '2.0',
           id,
@@ -132,10 +172,79 @@ export async function startMockLspNode(options: MockLspNodeOptions = {}): Promis
         return;
       }
 
-      // Everything below requires a live tenant access token.
+      const isOperator = bearer === operatorToken;
       const grant = bearer ? tokens.get(bearer) : undefined;
-      if (!grant || grant.expiresAt <= Date.now()) {
+      const validTenant = grant && grant.expiresAt > Date.now() ? grant : undefined;
+
+      // Operator-only methods.
+      if (method === 'node_info' || method === 'lsp_get_status') {
+        if (!isOperator) {
+          fail(401, id, -32999, 'Operator credential rejected');
+          return;
+        }
+        const custom = Object.hasOwn(customHandlers, method) ? customHandlers[method] : undefined;
+        if (custom) {
+          void Promise.resolve()
+            .then(() => custom(rpcParams, { token: bearer, isOperator: true }))
+            .then((result) => reply({ jsonrpc: '2.0', id, result }))
+            .catch((error) =>
+              fail(200, id, -32000, error instanceof Error ? error.message : String(error)),
+            );
+          return;
+        }
+        if (method === 'node_info') {
+          reply({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              node_id: NODE_PUBLIC_KEY,
+              version: '0.11.0-rc1-mock',
+              default_funding_lock_script: defaultFundingLock,
+              auto_accept_channel_ckb_funding_amount: autoAcceptFundingAmount,
+              open_channel_auto_accept_min_ckb_funding_amount: autoAcceptMinFundingAmount,
+            },
+          });
+          return;
+        }
+        const now = Date.now();
+        const activeCount = new Set(
+          [...tokens.values()].filter((g) => g.expiresAt > now).map((g) => g.tenantId),
+        ).size;
+        reply({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            public_node_id: NODE_PUBLIC_KEY,
+            registered_tenants: `0x${tenants.size.toString(16)}`,
+            active_tenants: `0x${activeCount.toString(16)}`,
+          },
+        });
+        return;
+      }
+
+      // Everything below requires a live tenant access token (or operator token for custom overrides).
+      const custom =
+        typeof method === 'string' && Object.hasOwn(customHandlers, method)
+          ? customHandlers[method]
+          : undefined;
+      if (!validTenant && !(custom && isOperator)) {
         fail(401, id, -32999, 'Tenant credential rejected');
+        return;
+      }
+
+      if (custom && bearer) {
+        void Promise.resolve()
+          .then(() =>
+            custom(rpcParams, {
+              token: bearer,
+              tenantId: validTenant?.tenantId,
+              isOperator,
+            }),
+          )
+          .then((result) => reply({ jsonrpc: '2.0', id, result }))
+          .catch((error) =>
+            fail(200, id, -32000, error instanceof Error ? error.message : String(error)),
+          );
         return;
       }
 
@@ -160,6 +269,15 @@ export async function startMockLspNode(options: MockLspNodeOptions = {}): Promis
     url,
     operatorToken,
     fiberLspConfig: () => ({ rpcUrl: url, nodePublicKey: NODE_PUBLIC_KEY, network: mockNetwork() }),
+    revokeTokens(tenantId?: string) {
+      if (tenantId === undefined) {
+        tokens.clear();
+        return;
+      }
+      for (const [token, grant] of tokens) {
+        if (grant.tenantId === tenantId) tokens.delete(token);
+      }
+    },
     close: () => new Promise((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))),
   };
 }

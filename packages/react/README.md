@@ -16,33 +16,83 @@ If you provide a custom `wasmFactory`, you can manage that dependency yourself.
 ## Hosted LSP wallets
 
 Install `@fiber-pay/lsp` alongside `@fiber-pay/react` and import
-`useHostedLsp` from `@fiber-pay/react/lsp`. The hook owns a `BrowserStorage`
-session, starts recovery after unlock, closes the active client on lock or
-unmount, and exposes a pending request with `approve`, `reject` and an expiry.
-The wallet uses the Hosted LSP tenant client for channel and payment operations.
+`useHostedLsp` and `useHostedLspActivity` from `@fiber-pay/react/lsp`.
+
+- `useHostedLsp` owns the encrypted `BrowserStorage` session, starts recovery
+  after unlock, closes the active client on lock/pagehide/unmount, exposes
+  `errorCode` (`FiberLspErrorCode | null`, e.g. `'AUTH'`), supports in-session
+  `refreshCredential(registration)` without locking the wallet, and attaches a
+  precomputed `summary` (`ConfirmationSummary`) to every pending confirmation.
+- `useHostedLspActivity(hosted)` subscribes to channel/balance/payment/invoice
+  events, reconciles snapshots sequentially (`listChannels()` → `listPayments()`),
+  and derives `readyChannel`, `openingChannel`, `closingChannel`, `balances`,
+  `canTransact`, and `canCloseChannel`.
 
 ```tsx
-const hosted = useHostedLsp({
+import { useMemo } from 'react';
+import {
+  createCkbRpcChainProvider,
+  createHttpTenantRegistration,
+  parseFiberLspConfig,
+} from '@fiber-pay/lsp';
+import {
+  useHostedLsp,
+  useHostedLspActivity,
+  type UseHostedLspResult,
+} from '@fiber-pay/react/lsp';
+
+const fiberLsp = useMemo(() => parseFiberLspConfig(configJson), [configJson]);
+const chain = useMemo(() => createCkbRpcChainProvider({ rpcUrl: '/api/ckb' }), []);
+
+const hosted: UseHostedLspResult = useHostedLsp({
   storageName: 'wallet/testnet',
   fiberLsp,
   chain,
   signingPolicy: 'manual',
+  commitmentAsset: 'ckb',
+  // Optional: pass `tenantId` when restoring one of multiple stored tenants.
 });
 
-// On form submit, pass a password and your app's registration transport.
+// Pair directly with `useHostedLsp` (or pass `{ client, connected }`).
+const activity = useHostedLspActivity(hosted);
+
+// Unlock with password + your backend registration endpoint.
 await hosted.unlock(password, createHttpTenantRegistration({ url: '/api/lsp/register' }));
+
+// If a long-lived session's credential expires (`hosted.errorCode === 'AUTH'`),
+// refresh in place without locking or asking for the wallet password again:
+await hosted.refreshCredential(
+  createHttpTenantRegistration({ url: '/api/lsp/register', headers: authHeaders }),
+);
 ```
 
-Use `describeConfirmation(hosted.confirmation.request)` when a confirmation is
-present. Wire its approve and reject actions to user controls. Show the current
-connection state and offer `hosted.resume()` after a declined or expired request
-when the user chooses to resume. `hosted.wallet?.client` is available for
-channel, invoice and payment operations. Mount one hook per wallet configuration
-and remount when switching the saved wallet or LSP binding.
+When `hosted.confirmation` is non-null, render `hosted.confirmation.summary`
+(`title`, `warning`, `fields`) directly and wire `approve` / `reject` buttons.
+Offer `hosted.resume()` after a declined or expired confirmation. Mount one hook
+per wallet configuration and remount when switching the saved wallet or LSP
+binding.
 
-The [Web wallet](../../examples/lsp-web-wallet) shows the complete UI and server
-setup. Hosted LSP uses the upstream signer WASM on a secure origin. The
-cross-origin isolation headers below apply to the browser-node WASM flow.
+### Vite configuration for Hosted LSP (required)
+
+Upstream `fiber-lsp-sdk` uses top-level `await` and fetches its signer WASM
+relative to `import.meta.url`. Add these options to `vite.config.ts`:
+
+```ts
+export default defineConfig({
+  optimizeDeps: {
+    exclude: ['@fiber-pay/lsp', '@fiber-pay/react/lsp', 'fiber-lsp-sdk'],
+  },
+  build: {
+    target: 'es2022',
+  },
+});
+```
+
+The [Web wallet example](https://github.com/RetricSu/fiber-pay/tree/master/examples/lsp-web-wallet)
+shows the complete React UI, Vite config, and `@fiber-pay/lsp/server` proxy
+setup. Hosted LSP uses the upstream signer WASM on a secure origin; the
+cross-origin isolation (`COOP`/`COEP`) headers below apply only to the
+browser-node WASM flow (`@fiber-pay/sdk/browser`).
 
 ## Browser Requirements (WASM + Passkey)
 

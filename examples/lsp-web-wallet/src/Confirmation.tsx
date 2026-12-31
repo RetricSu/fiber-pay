@@ -1,21 +1,14 @@
-import { describeConfirmation } from '@fiber-pay/lsp';
 import type { HostedLspConfirmation } from '@fiber-pay/react/lsp';
 import { useEffect, useRef } from 'react';
 
-export function Confirmation({
-  pending,
-  lspPublicKey,
-}: {
-  pending: HostedLspConfirmation;
-  lspPublicKey: string;
-}) {
+export function Confirmation({ pending }: { pending: HostedLspConfirmation }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
     return () => element?.close();
   }, []);
-  const summary = describeConfirmation(pending.request, { lspPublicKey, commitmentAsset: 'ckb' });
+  const { summary } = pending;
 
   return (
     <dialog

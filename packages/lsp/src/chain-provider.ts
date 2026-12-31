@@ -1,4 +1,5 @@
 import type { Cell, ChainProvider, Hex, NetworkConfig, OutPoint, Transaction } from 'fiber-lsp-sdk';
+import { FiberLspError } from 'fiber-lsp-sdk';
 
 export interface CkbRpcChainProviderOptions {
   /**
@@ -6,6 +7,12 @@ export interface CkbRpcChainProviderOptions {
    * (e.g. `https://testnet.ckb.dev` or a self-hosted node).
    */
   rpcUrl: string;
+  /** Extra HTTP headers (e.g. API key / auth token for hosted CKB RPC providers). */
+  headers?:
+    | Record<string, string>
+    | (() => Record<string, string> | Promise<Record<string, string>>);
+  /** Per-request timeout in milliseconds. Default 15_000. */
+  timeoutMs?: number;
   /** Custom fetch implementation. Defaults to the global `fetch`. */
   fetch?: typeof fetch;
 }
@@ -35,6 +42,8 @@ interface CkbBlockchainInfo {
   median_time: Hex;
 }
 
+const DEFAULT_TIMEOUT_MS = 15_000;
+
 /**
  * Create a `ChainProvider` backed by a plain CKB JSON-RPC endpoint.
  *
@@ -48,20 +57,54 @@ interface CkbBlockchainInfo {
 export function createCkbRpcChainProvider(options: CkbRpcChainProviderOptions): ChainProvider {
   const { rpcUrl } = options;
   const fetchImpl = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new FiberLspError('INVALID_ARGUMENT', 'timeoutMs must be a positive finite number');
+  }
   let nextId = 1;
 
   async function call<T>(method: string, params: unknown[]): Promise<T | null> {
-    const response = await fetchImpl(rpcUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: nextId++, jsonrpc: '2.0', method, params }),
-    });
-    if (!response.ok) {
-      throw new Error(`CKB RPC ${method} failed: HTTP ${response.status}`);
+    const extraHeaders =
+      typeof options.headers === 'function' ? await options.headers() : options.headers;
+    const signal = AbortSignal.timeout(timeoutMs);
+    let response: Response;
+    try {
+      response = await fetchImpl(rpcUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...extraHeaders },
+        body: JSON.stringify({ id: nextId++, jsonrpc: '2.0', method, params }),
+        signal,
+      });
+    } catch (error) {
+      if (error instanceof FiberLspError) throw error;
+      throw new FiberLspError(
+        'NETWORK',
+        `CKB RPC ${method} request failed: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
     }
-    const body = (await response.json()) as { result?: T; error?: JsonRpcError | null };
+    if (!response.ok) {
+      throw new FiberLspError('NETWORK', `CKB RPC ${method} failed: HTTP ${response.status}`);
+    }
+    let body: { result?: T; error?: JsonRpcError | null };
+    try {
+      body = (await response.json()) as { result?: T; error?: JsonRpcError | null };
+    } catch (error) {
+      if (signal.aborted) {
+        throw new FiberLspError('NETWORK', `CKB RPC ${method} timed out while reading response`, {
+          cause: error,
+        });
+      }
+      throw new FiberLspError('RPC', `CKB RPC ${method} returned invalid JSON`, { cause: error });
+    }
+    if (!body || typeof body !== 'object') {
+      throw new FiberLspError('RPC', `CKB RPC ${method} returned a non-object JSON payload`);
+    }
     if (body.error) {
-      throw new Error(`CKB RPC ${method} failed: ${body.error.code} ${body.error.message}`);
+      throw new FiberLspError(
+        'RPC',
+        `CKB RPC ${method} failed: ${body.error.code} ${body.error.message}`,
+      );
     }
     return body.result ?? null;
   }
@@ -120,7 +163,7 @@ export function createCkbRpcChainProvider(options: CkbRpcChainProviderOptions): 
     async getMedianTime(_network: NetworkConfig): Promise<Hex> {
       const info = await call<CkbBlockchainInfo>('get_blockchain_info', []);
       if (!info?.median_time) {
-        throw new Error('CKB RPC get_blockchain_info returned no median_time');
+        throw new FiberLspError('RPC', 'CKB RPC get_blockchain_info returned no median_time');
       }
       return info.median_time;
     },

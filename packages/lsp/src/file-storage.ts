@@ -13,8 +13,8 @@ import { FiberLspError } from 'fiber-lsp-sdk';
 
 const scryptAsync = promisify(scrypt);
 const CANARY_PLAINTEXT = 'fiber-pay-lsp-file-storage-v1';
-const LOCK_STALE_MS = 60_000;
-const LOCK_TIMEOUT_MS = 30_000;
+const DEFAULT_LOCK_TIMEOUT_MS = 30_000;
+const DEFAULT_OWNERLESS_LOCK_STALE_MS = 5_000;
 
 interface Sealed {
   iv: string;
@@ -37,6 +37,13 @@ export interface FileStorageOptions {
    * provides obfuscation only — use a real secret for anything beyond devnet.
    */
   onUnlock: (request: { reason: 'create' | 'unlock' }) => string | Promise<string>;
+  /** Maximum time to wait for a file lock before timing out. Default 30_000 ms. */
+  lockTimeoutMs?: number;
+  /**
+   * Age after which a lock directory without a valid owner record is treated as
+   * crashed/stale. Must be shorter than `lockTimeoutMs`. Default 5_000 ms.
+   */
+  ownerlessLockStaleMs?: number;
 }
 
 /** Structural comparison matching the SDK's CAS semantics, including BigInt. */
@@ -98,17 +105,38 @@ export class FileStorage implements Storage {
   private readonly file: string;
   private readonly locksDir: string;
   private readonly onUnlock: FileStorageOptions['onUnlock'];
+  private readonly lockTimeoutMs: number;
+  private readonly ownerlessLockStaleMs: number;
   private dataKey: Buffer | undefined;
+  private unlocking: Promise<Buffer> | undefined;
   private listeners = new Set<LockListener>();
   private commitQueue: Promise<unknown> = Promise.resolve();
   private lockQueues = new Map<string, Promise<unknown>>();
   lockVersion = 0;
 
   constructor(options: FileStorageOptions) {
+    const lockTimeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+    if (!Number.isFinite(lockTimeoutMs) || lockTimeoutMs <= 0) {
+      throw new FiberLspError('INVALID_ARGUMENT', 'lockTimeoutMs must be a positive finite number');
+    }
+    const ownerlessLockStaleMs =
+      options.ownerlessLockStaleMs ?? Math.min(DEFAULT_OWNERLESS_LOCK_STALE_MS, lockTimeoutMs / 2);
+    if (
+      !Number.isFinite(ownerlessLockStaleMs) ||
+      ownerlessLockStaleMs <= 0 ||
+      ownerlessLockStaleMs >= lockTimeoutMs
+    ) {
+      throw new FiberLspError(
+        'INVALID_ARGUMENT',
+        'ownerlessLockStaleMs must be positive and strictly less than lockTimeoutMs',
+      );
+    }
     this.dir = options.dir;
     this.file = join(options.dir, 'store.json');
     this.locksDir = join(options.dir, 'locks');
     this.onUnlock = options.onUnlock;
+    this.lockTimeoutMs = lockTimeoutMs;
+    this.ownerlessLockStaleMs = ownerlessLockStaleMs;
   }
 
   private async readStore(): Promise<StoreFile | null> {
@@ -123,14 +151,22 @@ export class FileStorage implements Storage {
   private async writeStore(store: StoreFile): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-    const handle = await openFile(tmp, 'w', 0o600);
+    let renamed = false;
     try {
-      await handle.writeFile(serialize(store));
-      await handle.sync(); // fsync: a power loss must not lose the last commit
+      const handle = await openFile(tmp, 'w', 0o600);
+      try {
+        await handle.writeFile(serialize(store));
+        await handle.sync(); // fsync: a power loss must not lose the last commit
+      } finally {
+        await handle.close();
+      }
+      await rename(tmp, this.file);
+      renamed = true;
     } finally {
-      await handle.close();
+      if (!renamed) {
+        await rm(tmp, { force: true }).catch(() => {});
+      }
     }
-    await rename(tmp, this.file);
     // Best-effort directory fsync so the rename itself is durable.
     try {
       const dirHandle = await openFile(this.dir, 'r');
@@ -146,28 +182,53 @@ export class FileStorage implements Storage {
 
   private async ensureUnlocked(): Promise<Buffer> {
     if (this.dataKey) return this.dataKey;
-    const existing = await this.readStore();
-    const password = await this.onUnlock({ reason: existing ? 'unlock' : 'create' });
-    const salt = existing ? Buffer.from(existing.kdf.salt, 'hex') : randomBytes(32);
-    const key = (await scryptAsync(password, salt, 32)) as Buffer;
-    if (existing) {
+    if (this.unlocking) return this.unlocking;
+
+    const startLockVersion = this.lockVersion;
+    const attempt = (async () => {
+      const existing = await this.readStore();
+      const password = await this.onUnlock({ reason: existing ? 'unlock' : 'create' });
+      const salt = existing ? Buffer.from(existing.kdf.salt, 'hex') : randomBytes(32);
+      const key = (await scryptAsync(password, salt, 32)) as Buffer;
       try {
-        if (open(key, existing.kdf.canary).toString('utf8') !== CANARY_PLAINTEXT) {
-          throw new Error('canary mismatch');
+        if (existing) {
+          try {
+            if (open(key, existing.kdf.canary).toString('utf8') !== CANARY_PLAINTEXT) {
+              throw new Error('canary mismatch');
+            }
+          } catch {
+            throw new FiberLspError('AUTH', 'Incorrect storage password');
+          }
+        } else {
+          if (this.lockVersion !== startLockVersion) {
+            throw new FiberLspError('LOCKED', 'Storage locked during unlock');
+          }
+          await this.writeStore({
+            version: 1,
+            kdf: { salt: salt.toString('hex'), canary: seal(key, Buffer.from(CANARY_PLAINTEXT)) },
+            records: {},
+            roots: {},
+          });
         }
-      } catch {
-        throw new FiberLspError('AUTH', 'Incorrect storage password');
+        if (this.lockVersion !== startLockVersion) {
+          throw new FiberLspError('LOCKED', 'Storage locked during unlock');
+        }
+        this.dataKey = key;
+        return key;
+      } catch (error) {
+        key.fill(0);
+        throw error;
       }
-    } else {
-      await this.writeStore({
-        version: 1,
-        kdf: { salt: salt.toString('hex'), canary: seal(key, Buffer.from(CANARY_PLAINTEXT)) },
-        records: {},
-        roots: {},
-      });
+    })();
+
+    this.unlocking = attempt;
+    try {
+      return await attempt;
+    } finally {
+      if (this.unlocking === attempt) {
+        this.unlocking = undefined;
+      }
     }
-    this.dataKey = key;
-    return key;
   }
 
   private notify(): void {
@@ -176,8 +237,14 @@ export class FileStorage implements Storage {
 
   /** Wipe the in-memory data key; root keys require unlock again. */
   lock(): void {
+    const hadKey = this.dataKey !== undefined;
+    const hadUnlock = this.unlocking !== undefined;
+    this.unlocking = undefined;
     if (this.dataKey) {
+      this.dataKey.fill(0);
       this.dataKey = undefined;
+    }
+    if (hadKey || hadUnlock) {
       this.lockVersion++;
       this.notify();
     }
@@ -247,6 +314,11 @@ export class FileStorage implements Storage {
           else store.records[change.key] = deserialize(serialize(change.value));
         }
         for (const root of roots) {
+          if (store.roots[root.tenantId]) {
+            throw new FiberLspError('CONFLICT', `Root key already exists for ${root.tenantId}`);
+          }
+        }
+        for (const root of roots) {
           const dataKey = await this.ensureUnlocked();
           store.roots[root.tenantId] = seal(dataKey, Buffer.from(root.key));
         }
@@ -282,7 +354,7 @@ export class FileStorage implements Storage {
   private async withFileLock<T>(name: string, action: () => Promise<T>): Promise<T> {
     await mkdir(this.locksDir, { recursive: true });
     const lockPath = join(this.locksDir, `${encodeURIComponent(name)}.lock`);
-    const deadline = Date.now() + LOCK_TIMEOUT_MS;
+    const deadline = Date.now() + this.lockTimeoutMs;
     let acquired = false;
     while (!acquired) {
       try {
@@ -290,7 +362,13 @@ export class FileStorage implements Storage {
         acquired = true;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        if (await this.isStaleLock(lockPath)) {
+        const lockState = await this.inspectLock(lockPath);
+        if (lockState === 'vanished') {
+          // Already released by the previous holder — retry mkdir directly without
+          // calling rm(), which could otherwise delete a fresh lock acquired in between.
+          continue;
+        }
+        if (lockState === 'stale') {
           await rm(lockPath, { recursive: true, force: true });
           continue;
         }
@@ -312,27 +390,30 @@ export class FileStorage implements Storage {
     }
   }
 
-  private async isStaleLock(lockPath: string): Promise<boolean> {
+  private async inspectLock(lockPath: string): Promise<'held' | 'stale' | 'vanished'> {
     try {
       const owner = deserialize<{ pid?: number }>(
         await readFile(join(lockPath, 'owner.json'), 'utf8'),
       );
-      if (typeof owner.pid === 'number') {
+      if (Number.isInteger(owner.pid) && (owner.pid as number) > 0) {
         try {
-          process.kill(owner.pid, 0);
-          return false; // owner alive
+          process.kill(owner.pid as number, 0);
+          return 'held'; // owner alive
         } catch (error) {
-          return (error as NodeJS.ErrnoException).code === 'ESRCH';
+          return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'stale' : 'held';
         }
       }
-      return false;
+      // Malformed owner record without a PID: fall back to age-based staleness.
+      const info = await stat(lockPath);
+      return Date.now() - info.mtimeMs > this.ownerlessLockStaleMs ? 'stale' : 'held';
     } catch {
-      // No owner file yet: treat as stale only when the directory is old.
+      // No owner file yet (or crashed between mkdir and writing owner.json):
+      // treat as stale once older than ownerlessLockStaleMs (< lockTimeoutMs).
       try {
         const info = await stat(lockPath);
-        return Date.now() - info.mtimeMs > LOCK_STALE_MS;
+        return Date.now() - info.mtimeMs > this.ownerlessLockStaleMs ? 'stale' : 'held';
       } catch {
-        return true; // lock vanished between mkdir and stat
+        return 'vanished';
       }
     }
   }

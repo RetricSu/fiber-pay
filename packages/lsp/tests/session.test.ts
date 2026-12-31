@@ -50,7 +50,7 @@ function fakeLsp(tenants: TenantInfo[]) {
       const id = (setupConfig.tenantId as string) ?? 'new-tenant';
       return Promise.resolve(tenant(id, config()));
     },
-    createClient: (id: string) => ({ tenantId: id }),
+    createClient: (id: string) => ({ tenantId: id, cleanup: vi.fn().mockResolvedValue(undefined) }),
   } as unknown as fiberlsp;
   return { lsp, calls };
 }
@@ -123,5 +123,43 @@ describe('connectTenant', () => {
     ).rejects.toThrow(/bound to a different LSP or network/);
     expect(calls.setWebSocketUrl).toEqual([]); // no mutation on a failing call
     expect(calls.setup).toEqual([]);
+  });
+
+  it('throws structured FiberLspError codes for session mismatches', async () => {
+    const a = tenant('a'.repeat(64), config());
+    const b = tenant('b'.repeat(64), config());
+    await expect(
+      connectTenant(fakeLsp([]).lsp, { fiberLsp: config(), registration, tenantId: 'f'.repeat(64) }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      connectTenant(fakeLsp([a, b]).lsp, { fiberLsp: config(), registration }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(
+      connectTenant(fakeLsp([a]).lsp, {
+        fiberLsp: config({ rpcUrl: 'http://other:1' }),
+        registration,
+        tenantId: a.tenantId,
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('supports forceRefresh and close() / asyncDispose cleanup', async () => {
+    const stored = tenant('a'.repeat(64), config(), 'available');
+    const { lsp, calls } = fakeLsp([stored]);
+    const session = await connectTenant(lsp, {
+      fiberLsp: config(),
+      registration,
+      forceRefresh: true,
+    });
+    expect(calls.setup[0]).toMatchObject({ tenantId: stored.tenantId, refresh: true });
+    await session.close();
+    expect(session.client.cleanup).toHaveBeenCalledTimes(1);
+
+    const asyncDispose = Reflect.get(Symbol, 'asyncDispose');
+    if (typeof asyncDispose === 'symbol') {
+      const disposeFn = Reflect.get(session, asyncDispose) as () => Promise<void>;
+      await disposeFn();
+      expect(session.client.cleanup).toHaveBeenCalledTimes(2);
+    }
   });
 });

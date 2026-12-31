@@ -168,7 +168,10 @@ async function provision(page) {
   await until('browser funding address', () => locator.isVisible(), [page]);
   const address = await locator.textContent();
   assert.match(address, /^ckt1[a-z0-9]+$/);
-  const contribution = Math.max(1000, Math.ceil(Number(BigInt(config.funding.minimum)) / 1e8));
+  const contribution = Math.max(
+    1000,
+    Math.ceil(Number(BigInt(config.funding.minimumFundingAmount)) / 1e8),
+  );
   const { stdout } = await execute(
     process.env.OFFCKB_BINARY ?? 'offckb',
     ['--json', 'deposit', address, String(contribution + 500), '--network', 'devnet'],
@@ -245,7 +248,9 @@ try {
   await payer.setViewportSize({ width: 1280, height: 880 });
 
   await unlock(payer, 'wrong-enrollment-code');
-  await payer.getByText('Tenant registration endpoint returned HTTP 403').waitFor();
+  await payer
+    .getByText('Tenant registration endpoint returned HTTP 403: Invalid enrollment code')
+    .waitFor();
   await unlock(payer, enrollment);
   await until('wallet registration', () => connected(payer), [payer]);
   const payerTenant = await payer.getByTestId('tenant').textContent();

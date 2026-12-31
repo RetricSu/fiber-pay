@@ -15,7 +15,12 @@
  * this package with mainnet funds.
  */
 
+import type { FiberLspError } from 'fiber-lsp-sdk';
+
 export * from 'fiber-lsp-sdk';
+
+/** Union of structured error codes carried by `FiberLspError.code`. */
+export type FiberLspErrorCode = FiberLspError['code'];
 export { ckbToShannons, MAX_SHANNONS, SHANNONS_PER_CKB, shannonsToCkb } from './amounts.js';
 export type { CkbRpcChainProviderOptions } from './chain-provider.js';
 export { createCkbRpcChainProvider } from './chain-provider.js';
@@ -25,6 +30,30 @@ export type { ConfirmationSummary, DescribeConfirmationOptions } from './confirm
 export { describeConfirmation } from './confirmation.js';
 export type { CreateFiberLspOptions } from './factory.js';
 export { createFiberLsp } from './factory.js';
+export type {
+  FetchLspFundingPolicyOptions,
+  LspFundingPolicy,
+  LspFundingPolicyJson,
+  PlainCkbFundingTermsOptions,
+  PlainCkbFundingWalletOptions,
+  ResolvedSecp256k1FundingDep,
+  ResolveSecp256k1FundingDepOptions,
+  VerifiedPlainCkbFunding,
+  VerifyPlainCkbFundingOptions,
+} from './funding.js';
+export {
+  buildPlainCkbFundingTerms,
+  createPlainCkbFundingWallet,
+  DEFAULT_COMMITMENT_DELAY_EPOCH,
+  DEFAULT_FUNDING_FEE_RATE,
+  DEFAULT_MAX_FUNDING_FEE,
+  fetchLspFundingPolicy,
+  parseLspFundingPolicy,
+  resolveSecp256k1FundingDep,
+  sameScript,
+  toLspFundingPolicyJson,
+  verifyPlainCkbFundingTransaction,
+} from './funding.js';
 export type {
   HttpTenantRegistrationOptions,
   OperatorTenantRegistrationOptions,
@@ -36,11 +65,23 @@ export {
 export type { ConnectTenantOptions, TenantSession } from './session.js';
 export { connectTenant } from './session.js';
 export type {
+  CreateInvoiceAndWaitOptions,
+  OpenChannelAndWaitOptions,
+  PayInvoiceAndWaitOptions,
   WaitForChannelOptions,
   WaitForPaymentOptions,
   WaitOptions,
 } from './waiters.js';
-export { waitForChannel, waitForChannelReady, waitForPayment } from './waiters.js';
+export {
+  closeChannelAndWait,
+  createInvoiceAndWait,
+  openChannelAndWait,
+  payInvoiceAndWait,
+  waitForChannel,
+  waitForChannelClosed,
+  waitForChannelReady,
+  waitForPayment,
+} from './waiters.js';
 
 /** Upstream fnn release this package's LSP protocol support targets. */
 export const LSP_TARGET_FNN_VERSION = 'v0.11.0-rc1';

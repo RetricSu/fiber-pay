@@ -77,15 +77,89 @@ describe('createTenantRegistrationHandler', () => {
     expect(register).not.toHaveBeenCalled();
   });
 
-  it('redacts upstream transport errors', async () => {
-    const register = vi.fn().mockRejectedValue(new Error('privileged internal detail'));
+  it('redacts upstream transport errors and invokes onError hook', async () => {
+    const upstreamError = new Error('privileged internal detail');
+    const register = vi.fn().mockRejectedValue(upstreamError);
+    const onError = vi.fn();
     const handler = createTenantRegistrationHandler({
       origin,
       registration: { register },
       authorize: () => true,
+      onError,
     });
-    const response = await handler(request());
+    const incoming = request();
+    const response = await handler(incoming);
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: 'Tenant registration failed' });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(upstreamError, { request: incoming, proof });
+  });
+
+  it('supports multi-origin allowlists and custom authorize rejection status/message', async () => {
+    const register = vi.fn().mockResolvedValue(result);
+    const handler = createTenantRegistrationHandler({
+      origin: [origin, 'https://preview.wallet.example'],
+      registration: { register },
+      authorize: (req) =>
+        req.headers.get('origin') === 'https://preview.wallet.example'
+          ? { allowed: true }
+          : { allowed: false, status: 429, error: 'Too many registration attempts' },
+    });
+
+    const limited = await handler(request(undefined, origin));
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ error: 'Too many registration attempts' });
+    expect(register).not.toHaveBeenCalled();
+
+    const allowed = await handler(request(undefined, 'https://preview.wallet.example'));
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers.get('access-control-allow-origin')).toBeNull();
+    expect(register).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports opt-in CORS preflight and response headers while keeping default same-origin strict', async () => {
+    const register = vi.fn().mockResolvedValue(result);
+
+    // Default (cors: false) rejects OPTIONS with 405.
+    const sameOriginHandler = createTenantRegistrationHandler({
+      origin,
+      registration: { register },
+      authorize: () => true,
+    });
+    const defaultPreflight = await sameOriginHandler(
+      new Request(`${origin}/api/lsp/register`, { method: 'OPTIONS', headers: { origin } }),
+    );
+    expect(defaultPreflight.status).toBe(405);
+    expect(defaultPreflight.headers.get('access-control-allow-origin')).toBeNull();
+
+    // Opt-in cors: true answers preflight for allowed origins and rejects unknown origins.
+    const corsHandler = createTenantRegistrationHandler({
+      origin: [origin, 'https://app.example'],
+      cors: true,
+      corsAllowHeaders: ['x-lsp-enrollment'],
+      registration: { register },
+      authorize: () => true,
+    });
+    const badPreflight = await corsHandler(
+      new Request('https://api.example/api/lsp/register', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://evil.example' },
+      }),
+    );
+    expect(badPreflight.status).toBe(403);
+
+    const okPreflight = await corsHandler(
+      new Request('https://api.example/api/lsp/register', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://app.example' },
+      }),
+    );
+    expect(okPreflight.status).toBe(204);
+    expect(okPreflight.headers.get('access-control-allow-origin')).toBe('https://app.example');
+    expect(okPreflight.headers.get('vary')).toBe('Origin');
+    expect(okPreflight.headers.get('access-control-allow-headers')).toContain('x-lsp-enrollment');
+
+    const postRes = await corsHandler(request(undefined, 'https://app.example'));
+    expect(postRes.status).toBe(200);
+    expect(postRes.headers.get('access-control-allow-origin')).toBe('https://app.example');
   });
 });
