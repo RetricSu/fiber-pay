@@ -44,7 +44,7 @@
     "node": "26.x"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.3.14",
+    "@biomejs/biome": "^2.6.12",
     "@changesets/cli": "^2.29.8",
     "@types/node": "^25.1.0",
     "husky": "^9.1.7",
