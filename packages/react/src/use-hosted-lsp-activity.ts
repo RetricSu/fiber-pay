@@ -5,13 +5,16 @@ import {
   type PaymentInfo,
 } from '@fiber-pay/lsp';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { UseHostedLspResult } from './use-hosted-lsp.js';
 
-export interface UseHostedLspActivityOptions {
-  /** Active tenant client, or null/undefined while locked. */
-  client: FiberLspClient | null | undefined;
-  /** Whether the client connection is currently `'connected'`. */
-  connected: boolean;
-}
+export type UseHostedLspActivityOptions =
+  | {
+      /** Active tenant client, or null/undefined while locked. */
+      client: FiberLspClient | null | undefined;
+      /** Whether the client connection is currently `'connected'`. */
+      connected: boolean;
+    }
+  | Pick<UseHostedLspResult, 'wallet' | 'connection'>;
 
 export interface HostedLspBalances {
   /**
@@ -92,7 +95,8 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
  * `canTransact`, `canCloseChannel`).
  */
 export function useHostedLspActivity(options: UseHostedLspActivityOptions): HostedLspActivity {
-  const { client, connected } = options;
+  const client = 'client' in options ? options.client : options.wallet?.client;
+  const connected = 'connected' in options ? options.connected : options.connection === 'connected';
   const clientRef = useRef<FiberLspClient | null | undefined>(client);
   clientRef.current = client;
 

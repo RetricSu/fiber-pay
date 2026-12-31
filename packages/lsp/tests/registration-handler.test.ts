@@ -112,6 +112,54 @@ describe('createTenantRegistrationHandler', () => {
 
     const allowed = await handler(request(undefined, 'https://preview.wallet.example'));
     expect(allowed.status).toBe(200);
+    expect(allowed.headers.get('access-control-allow-origin')).toBeNull();
     expect(register).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports opt-in CORS preflight and response headers while keeping default same-origin strict', async () => {
+    const register = vi.fn().mockResolvedValue(result);
+
+    // Default (cors: false) rejects OPTIONS with 405.
+    const sameOriginHandler = createTenantRegistrationHandler({
+      origin,
+      registration: { register },
+      authorize: () => true,
+    });
+    const defaultPreflight = await sameOriginHandler(
+      new Request(`${origin}/api/lsp/register`, { method: 'OPTIONS', headers: { origin } }),
+    );
+    expect(defaultPreflight.status).toBe(405);
+    expect(defaultPreflight.headers.get('access-control-allow-origin')).toBeNull();
+
+    // Opt-in cors: true answers preflight for allowed origins and rejects unknown origins.
+    const corsHandler = createTenantRegistrationHandler({
+      origin: [origin, 'https://app.example'],
+      cors: true,
+      corsAllowHeaders: ['x-lsp-enrollment'],
+      registration: { register },
+      authorize: () => true,
+    });
+    const badPreflight = await corsHandler(
+      new Request('https://api.example/api/lsp/register', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://evil.example' },
+      }),
+    );
+    expect(badPreflight.status).toBe(403);
+
+    const okPreflight = await corsHandler(
+      new Request('https://api.example/api/lsp/register', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://app.example' },
+      }),
+    );
+    expect(okPreflight.status).toBe(204);
+    expect(okPreflight.headers.get('access-control-allow-origin')).toBe('https://app.example');
+    expect(okPreflight.headers.get('vary')).toBe('Origin');
+    expect(okPreflight.headers.get('access-control-allow-headers')).toContain('x-lsp-enrollment');
+
+    const postRes = await corsHandler(request(undefined, 'https://app.example'));
+    expect(postRes.status).toBe(200);
+    expect(postRes.headers.get('access-control-allow-origin')).toBe('https://app.example');
   });
 });

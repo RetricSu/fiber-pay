@@ -3,7 +3,9 @@ import type { ChannelInfo, FiberLspClient, FundingWallet, PaymentInfo } from 'fi
 import { describe, expect, it, vi } from 'vitest';
 import {
   closeChannelAndWait,
+  createInvoiceAndWait,
   openChannelAndWait,
+  payInvoiceAndWait,
   waitForChannel,
   waitForChannelClosed,
   waitForChannelReady,
@@ -269,5 +271,121 @@ describe('waitForChannel / waitForChannelClosed / lifecycle helpers', () => {
       channel({ operationId: 'op-close', channelId, state: 'Closed', closed: true, version: 2 }),
     );
     await expect(promise).resolves.toMatchObject({ channelId, closed: true });
+  });
+
+  it('createInvoiceAndWait invokes onInvoice and waits for Paid + complete', async () => {
+    const { client, emit } = fakeClient();
+    const channelId = `0x${'66'.repeat(32)}` as const;
+    const paymentHash = `0x${'77'.repeat(32)}` as const;
+    const created = {
+      ...payment({
+        operationId: 'inv-1',
+        channelId,
+        paymentHash,
+        direction: 'incoming',
+        status: 'Open',
+        complete: false,
+      }),
+      paymentHash,
+      invoice: 'fibt1invoice',
+    };
+    (client as unknown as { createInvoice: unknown }).createInvoice = vi
+      .fn()
+      .mockResolvedValue(created);
+
+    const seenInvoices: string[] = [];
+    const promise = createInvoiceAndWait(client, {
+      channelId,
+      amount: 500n,
+      timeoutMs: 500,
+      onInvoice: (inv) => {
+        seenInvoices.push(inv.invoice);
+      },
+    });
+    await vi.waitFor(() => expect(seenInvoices).toEqual(['fibt1invoice']));
+    emit(
+      FiberLspEvent.InvoiceChanged,
+      payment({
+        operationId: 'inv-1',
+        channelId,
+        paymentHash,
+        direction: 'incoming',
+        status: 'Paid',
+        complete: true,
+        version: 2,
+      }),
+    );
+    await expect(promise).resolves.toMatchObject({ paymentHash, status: 'Paid', complete: true });
+  });
+
+  it('payInvoiceAndWait sends payment and waits by operationId until Success + complete', async () => {
+    const { client, emit } = fakeClient();
+    const channelId = `0x${'88'.repeat(32)}` as const;
+    (client as unknown as { payInvoice: unknown }).payInvoice = vi.fn().mockResolvedValue(
+      payment({
+        operationId: 'out-1',
+        channelId,
+        paymentHash: null,
+        direction: 'outgoing',
+        status: 'Inflight',
+        complete: false,
+      }),
+    );
+
+    const promise = payInvoiceAndWait(client, {
+      channelId,
+      invoice: 'fibt1invoice',
+      maxFee: 100n,
+      timeoutMs: 500,
+    });
+    await vi.waitFor(() =>
+      expect((client as unknown as { payInvoice: ReturnType<typeof vi.fn> }).payInvoice).toHaveBeenCalledTimes(1),
+    );
+    emit(
+      FiberLspEvent.PaymentChanged,
+      payment({
+        operationId: 'out-1',
+        channelId,
+        direction: 'outgoing',
+        status: 'Success',
+        complete: true,
+        version: 2,
+      }),
+    );
+    await expect(promise).resolves.toMatchObject({
+      operationId: 'out-1',
+      status: 'Success',
+      complete: true,
+    });
+  });
+
+  it('validates timeoutMs before sending RPCs and skips onInvoice on already-failed invoice', async () => {
+    const { client } = fakeClient();
+    const channelId = `0x${'99'.repeat(32)}` as const;
+    const payInvoice = vi.fn();
+    const createInvoice = vi.fn().mockResolvedValue({
+      ...payment({
+        operationId: 'inv-fail',
+        channelId,
+        direction: 'incoming',
+        status: 'Failed',
+        failureReason: 'channel closed',
+      }),
+      paymentHash: `0x${'aa'.repeat(32)}` as const,
+      invoice: 'fibt1dead',
+    });
+    (client as unknown as { payInvoice: unknown; createInvoice: unknown }).payInvoice = payInvoice;
+    (client as unknown as { createInvoice: unknown }).createInvoice = createInvoice;
+
+    await expect(
+      payInvoiceAndWait(client, { channelId, invoice: 'fibt1x', maxFee: 10n, timeoutMs: 0 }),
+    ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(payInvoice).not.toHaveBeenCalled();
+
+    const onInvoice = vi.fn();
+    await expect(
+      createInvoiceAndWait(client, { channelId, amount: 100n, onInvoice }),
+    ).rejects.toMatchObject({ code: 'REJECTED' });
+    expect(onInvoice).not.toHaveBeenCalled();
   });
 });

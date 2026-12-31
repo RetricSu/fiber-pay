@@ -1,7 +1,9 @@
 export type {
   ConfirmationOutcome,
   HostedLspConfirmation,
+  HostedLspStatus,
   UseHostedLspOptions,
+  UseHostedLspResult,
 } from './use-hosted-lsp.js';
 export { useHostedLsp } from './use-hosted-lsp.js';
 export type {

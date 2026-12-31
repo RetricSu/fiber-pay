@@ -238,4 +238,26 @@ describe('useHostedLspActivity', () => {
     expect(result.current.loaded).toBe(true);
     expect(result.current.channels).toHaveLength(1);
   });
+
+  it('accepts useHostedLsp-shaped { wallet, connection } directly', async () => {
+    const fake = fakeClient();
+    fake.state.channels = [makeChannel({ localBalance: 500n, remoteBalance: 250n })];
+
+    const { result } = renderHook(() =>
+      useHostedLspActivity({
+        wallet: {
+          client: fake.client,
+          tenant: { tenantId: 't1' } as never,
+          restored: false,
+          close: async () => {},
+          storage: {} as never,
+        },
+        connection: 'connected',
+      }),
+    );
+
+    await vi.waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.balances).toEqual({ sendable: 500n, receivable: 250n });
+    expect(result.current.canTransact).toBe(true);
+  });
 });

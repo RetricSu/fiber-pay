@@ -15,7 +15,12 @@
  * this package with mainnet funds.
  */
 
+import type { FiberLspError } from 'fiber-lsp-sdk';
+
 export * from 'fiber-lsp-sdk';
+
+/** Union of structured error codes carried by `FiberLspError.code`. */
+export type FiberLspErrorCode = FiberLspError['code'];
 export { ckbToShannons, MAX_SHANNONS, SHANNONS_PER_CKB, shannonsToCkb } from './amounts.js';
 export type { CkbRpcChainProviderOptions } from './chain-provider.js';
 export { createCkbRpcChainProvider } from './chain-provider.js';
@@ -60,14 +65,18 @@ export {
 export type { ConnectTenantOptions, TenantSession } from './session.js';
 export { connectTenant } from './session.js';
 export type {
+  CreateInvoiceAndWaitOptions,
   OpenChannelAndWaitOptions,
+  PayInvoiceAndWaitOptions,
   WaitForChannelOptions,
   WaitForPaymentOptions,
   WaitOptions,
 } from './waiters.js';
 export {
   closeChannelAndWait,
+  createInvoiceAndWait,
   openChannelAndWait,
+  payInvoiceAndWait,
   waitForChannel,
   waitForChannelClosed,
   waitForChannelReady,

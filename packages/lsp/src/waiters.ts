@@ -1,8 +1,10 @@
 import type {
   ChannelInfo,
+  CreateInvoiceOptions,
   FiberLspClient,
   Hex,
   OpenChannelOptions,
+  PayInvoiceOptions,
   PaymentInfo,
 } from 'fiber-lsp-sdk';
 import { FiberLspError, FiberLspEvent } from 'fiber-lsp-sdk';
@@ -32,6 +34,12 @@ function resolveWaitOptions(primary: WaitOptions, secondary: WaitOptions): WaitO
     timeoutMs: secondary.timeoutMs ?? primary.timeoutMs,
     signal: secondary.signal ?? primary.signal,
   };
+}
+
+function assertValidTimeoutMs(timeoutMs: number | undefined): void {
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+    throw new FiberLspError('INVALID_ARGUMENT', 'timeoutMs must be a positive finite number');
+  }
 }
 
 /**
@@ -192,6 +200,7 @@ export async function openChannelAndWait(
   client: FiberLspClient,
   options: OpenChannelAndWaitOptions,
 ): Promise<ChannelInfo> {
+  assertValidTimeoutMs(options.timeoutMs);
   const maxWalletSteps = options.maxWalletSteps ?? DEFAULT_MAX_WALLET_STEPS;
   if (!Number.isSafeInteger(maxWalletSteps) || maxWalletSteps < 1) {
     throw new FiberLspError('INVALID_ARGUMENT', 'maxWalletSteps must be a positive integer');
@@ -243,6 +252,7 @@ export async function closeChannelAndWait(
   channelId: Hex,
   options: WaitOptions = {},
 ): Promise<ChannelInfo> {
+  assertValidTimeoutMs(options.timeoutMs);
   if (options.signal?.aborted) {
     throw abortError(`channel ${channelId}`, options.signal);
   }
@@ -259,6 +269,80 @@ export async function closeChannelAndWait(
 export interface WaitForPaymentOptions extends WaitOptions {
   paymentHash?: string;
   operationId?: string;
+}
+
+export interface CreateInvoiceAndWaitOptions extends CreateInvoiceOptions, WaitOptions {
+  /**
+   * Invoked as soon as the invoice is created (before waiting for settlement)
+   * so the caller can display or send the encoded invoice string to the payer.
+   */
+  onInvoice?: (
+    created: PaymentInfo & { paymentHash: Hex; invoice: string },
+  ) => void | Promise<void>;
+}
+
+export interface PayInvoiceAndWaitOptions extends PayInvoiceOptions, WaitOptions {}
+
+/**
+ * Create an incoming invoice on a ready channel, optionally surface the invoice
+ * via `onInvoice`, and wait until it settles (`Paid` + `complete`) or reaches a
+ * terminal failure (`Expired`, `Cancelled`, `Failed`).
+ */
+export async function createInvoiceAndWait(
+  client: FiberLspClient,
+  options: CreateInvoiceAndWaitOptions,
+): Promise<PaymentInfo> {
+  assertValidTimeoutMs(options.timeoutMs);
+  if (options.signal?.aborted) {
+    throw abortError('invoice creation', options.signal);
+  }
+  const { timeoutMs, signal, onInvoice, ...invoiceOptions } = options;
+  const created = await client.createInvoice(invoiceOptions);
+  if (signal?.aborted) {
+    throw abortError(`payment ${created.paymentHash}`, signal);
+  }
+  if (['Failed', 'Expired', 'Cancelled'].includes(created.status)) {
+    throw new FiberLspError(
+      'REJECTED',
+      `payment ${created.paymentHash} failed: ${created.failureReason ?? created.status}`,
+    );
+  }
+  if (onInvoice) {
+    await onInvoice(created);
+  }
+  if (signal?.aborted) {
+    throw abortError(`payment ${created.paymentHash}`, signal);
+  }
+  if (created.complete && created.status === 'Paid') {
+    return created;
+  }
+  return waitForPayment(client, { paymentHash: created.paymentHash }, { timeoutMs, signal });
+}
+
+/**
+ * Pay an invoice from a ready channel and wait until local reconciliation
+ * completes (`Success` + `complete`) or fails (`Failed`, `Expired`, `Cancelled`).
+ */
+export async function payInvoiceAndWait(
+  client: FiberLspClient,
+  options: PayInvoiceAndWaitOptions,
+): Promise<PaymentInfo> {
+  assertValidTimeoutMs(options.timeoutMs);
+  if (options.signal?.aborted) {
+    throw abortError('payment send', options.signal);
+  }
+  const { timeoutMs, signal, ...payOptions } = options;
+  const sent = await client.payInvoice(payOptions);
+  if (sent.complete && sent.status === 'Success') {
+    return sent;
+  }
+  if (['Failed', 'Expired', 'Cancelled'].includes(sent.status)) {
+    throw new FiberLspError(
+      'REJECTED',
+      `payment ${sent.operationId} failed: ${sent.failureReason ?? sent.status}`,
+    );
+  }
+  return waitForPayment(client, { operationId: sent.operationId }, { timeoutMs, signal });
 }
 
 /**

@@ -10,7 +10,26 @@ export type AuthorizeResult =
       error?: string;
     };
 
-export interface TenantRegistrationHandlerOptions {
+export interface CorsOptions {
+  /**
+   * Enable CORS preflight (`OPTIONS`) and `Access-Control-Allow-Origin` headers
+   * for cross-origin deployments (e.g. `app.example.com` calling `api.example.com`).
+   * `Access-Control-Allow-Credentials` is intentionally omitted: cross-origin
+   * mode targets header-based auth (`Authorization` or custom headers), not cookies.
+   *
+   * Defaults to `false` (same-origin POST only: rejects `OPTIONS` with 405 and
+   * omits CORS headers).
+   */
+  cors?: boolean;
+  /**
+   * Additional request header names allowed in CORS preflight responses when
+   * `cors: true` (for example `['x-lsp-enrollment']`). `content-type` is always
+   * allowed (and `authorization` on registration / LSP proxy handlers).
+   */
+  corsAllowHeaders?: readonly string[];
+}
+
+export interface TenantRegistrationHandlerOptions extends CorsOptions {
   /** Server-only transport initialized with the operator credential. */
   registration: TenantRegistration;
   /** Exact browser origin(s) allowed to submit proofs. */
@@ -51,7 +70,7 @@ export const DEFAULT_CKB_PROXY_METHODS = [
   'get_transaction',
 ] as const;
 
-export interface LspRpcProxyHandlerOptions {
+export interface LspRpcProxyHandlerOptions extends CorsOptions {
   /** Upstream LSP node JSON-RPC URL. */
   rpcUrl: string;
   /** Exact browser origin(s) allowed to invoke the proxy. */
@@ -76,7 +95,7 @@ export interface LspRpcProxyHandlerOptions {
   fetch?: typeof fetch;
 }
 
-export interface CkbRpcProxyHandlerOptions {
+export interface CkbRpcProxyHandlerOptions extends CorsOptions {
   /** Independently trusted upstream CKB JSON-RPC URL. */
   rpcUrl: string;
   /** Exact browser origin(s) allowed to invoke the proxy. */
@@ -104,6 +123,7 @@ const MAX_PROOF_BYTES = 1024;
 const DEFAULT_LSP_MAX_BODY_BYTES = 256 * 1024;
 const DEFAULT_CKB_MAX_BODY_BYTES = 64 * 1024;
 const DEFAULT_PROXY_TIMEOUT_MS = 15_000;
+const CORS_MAX_AGE_SECONDS = '600';
 const textEncoder = new TextEncoder();
 
 function jsonError(status: number, message: string, extraHeaders?: Record<string, string>) {
@@ -125,6 +145,23 @@ function normalizeOrigins(origin: string | readonly string[]): Set<string> {
     normalized.add(parsed);
   }
   return normalized;
+}
+
+function buildAllowedHeadersList(
+  baseHeaders: readonly string[],
+  extra?: readonly string[],
+): string {
+  const set = new Set(baseHeaders);
+  for (const header of extra ?? []) {
+    const normalized = header.trim().toLowerCase();
+    if (normalized) {
+      if (!/^[a-z0-9-]+$/.test(normalized)) {
+        throw new Error(`Invalid CORS header name: ${header}`);
+      }
+      set.add(normalized);
+    }
+  }
+  return [...set].join(', ');
 }
 
 function assertPositiveInt(value: number, name: string): void {
@@ -227,37 +264,92 @@ async function readRpcRequest(
   return { id: id as number | string, method, params };
 }
 
-function checkPostOriginJson(request: Request, allowedOrigins: Set<string>): Response | null {
-  if (request.method !== 'POST') {
-    return jsonError(405, 'Method must be POST', { allow: 'POST' });
-  }
+interface PreflightResult {
+  response?: Response;
+  corsHeaders?: Record<string, string>;
+}
+
+function checkPostOriginJson(
+  request: Request,
+  allowedOrigins: Set<string>,
+  cors: boolean,
+  corsAllowHeaders: string,
+): PreflightResult {
   const requestOrigin = request.headers.get('origin');
-  if (!requestOrigin || !allowedOrigins.has(requestOrigin)) {
-    return jsonError(403, 'Origin is not allowed');
+  const originAllowed = Boolean(requestOrigin && allowedOrigins.has(requestOrigin));
+  const corsHeaders =
+    cors && originAllowed && requestOrigin
+      ? { 'access-control-allow-origin': requestOrigin, vary: 'Origin' }
+      : undefined;
+
+  if (cors && request.method === 'OPTIONS') {
+    if (!originAllowed || !requestOrigin) {
+      return { response: jsonError(403, 'Origin is not allowed') };
+    }
+    return {
+      response: new Response(null, {
+        status: 204,
+        headers: {
+          ...SECURITY_HEADERS,
+          ...corsHeaders,
+          'access-control-allow-methods': 'POST, OPTIONS',
+          'access-control-allow-headers': corsAllowHeaders,
+          'access-control-max-age': CORS_MAX_AGE_SECONDS,
+        },
+      }),
+    };
+  }
+
+  if (request.method !== 'POST') {
+    return {
+      response: jsonError(405, 'Method must be POST', {
+        allow: cors ? 'POST, OPTIONS' : 'POST',
+        ...corsHeaders,
+      }),
+    };
+  }
+  if (!originAllowed) {
+    return { response: jsonError(403, 'Origin is not allowed') };
   }
   if (
     request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json'
   ) {
-    return jsonError(415, 'Expected application/json');
+    return { response: jsonError(415, 'Expected application/json', corsHeaders) };
   }
-  return null;
+  return { corsHeaders };
 }
 
-/** Fetch-compatible registration endpoint. The LSP verifies proof signatures and freshness. */
+/**
+ * Fetch-compatible registration endpoint. The LSP verifies proof signatures and freshness.
+ *
+ * By default (`cors: false`), enforces same-origin `POST` requests without CORS
+ * headers or `OPTIONS` preflight. Pass `cors: true` (and `corsAllowHeaders` for
+ * any custom auth headers such as `x-lsp-enrollment`) for cross-origin API deployments.
+ */
 export function createTenantRegistrationHandler(options: TenantRegistrationHandlerOptions) {
   const allowedOrigins = normalizeOrigins(options.origin);
+  const cors = options.cors === true;
+  const corsAllowHeaders = buildAllowedHeadersList(
+    ['content-type', 'authorization'],
+    options.corsAllowHeaders,
+  );
 
   return async function register(request: Request): Promise<Response> {
-    const preflightError = checkPostOriginJson(request, allowedOrigins);
+    const { response: preflightError, corsHeaders } = checkPostOriginJson(
+      request,
+      allowedOrigins,
+      cors,
+      corsAllowHeaders,
+    );
     if (preflightError) return preflightError;
 
     const proof = await readProof(request);
-    if (!proof) return jsonError(400, 'Invalid registration proof');
+    if (!proof) return jsonError(400, 'Invalid registration proof', corsHeaders);
 
     try {
       const verdict = await options.authorize(request, proof);
       if (typeof verdict === 'boolean') {
-        if (!verdict) return jsonError(403, 'Registration is not authorized');
+        if (!verdict) return jsonError(403, 'Registration is not authorized', corsHeaders);
       } else if (!verdict.allowed) {
         const status =
           verdict.status !== undefined &&
@@ -266,7 +358,7 @@ export function createTenantRegistrationHandler(options: TenantRegistrationHandl
           verdict.status <= 599
             ? verdict.status
             : 403;
-        return jsonError(status, verdict.error ?? 'Registration is not authorized');
+        return jsonError(status, verdict.error ?? 'Registration is not authorized', corsHeaders);
       }
 
       const result = await options.registration.register(proof);
@@ -276,7 +368,7 @@ export function createTenantRegistrationHandler(options: TenantRegistrationHandl
           access_token: result.access_token,
           expires_at_ms: result.expires_at_ms,
         },
-        { headers: SECURITY_HEADERS },
+        { headers: { ...SECURITY_HEADERS, ...corsHeaders } },
       );
     } catch (error) {
       try {
@@ -284,7 +376,7 @@ export function createTenantRegistrationHandler(options: TenantRegistrationHandl
       } catch {
         // Logging hooks must never leak errors or mask the redacted response.
       }
-      return jsonError(502, 'Tenant registration failed');
+      return jsonError(502, 'Tenant registration failed', corsHeaders);
     }
   };
 }
@@ -297,9 +389,17 @@ export function createTenantRegistrationHandler(options: TenantRegistrationHandl
  * presence, and protection against forwarding server-side operator tokens.
  * Preserves 2xx/401/403 status codes expected by `fiber-lsp-sdk` while
  * redacting 5xx/transport errors.
+ *
+ * By default (`cors: false`), enforces same-origin `POST` requests without CORS
+ * headers or `OPTIONS` preflight. Pass `cors: true` for cross-origin deployments.
  */
 export function createLspRpcProxyHandler(options: LspRpcProxyHandlerOptions) {
   const allowedOrigins = normalizeOrigins(options.origin);
+  const cors = options.cors === true;
+  const corsAllowHeaders = buildAllowedHeadersList(
+    ['content-type', 'authorization'],
+    options.corsAllowHeaders,
+  );
   const upstreamUrl = new URL(options.rpcUrl);
   if (upstreamUrl.protocol !== 'http:' && upstreamUrl.protocol !== 'https:') {
     throw new Error('rpcUrl must use http: or https:');
@@ -322,26 +422,31 @@ export function createLspRpcProxyHandler(options: LspRpcProxyHandlerOptions) {
   }
 
   return async function proxyLspRpc(request: Request): Promise<Response> {
-    const preflightError = checkPostOriginJson(request, allowedOrigins);
+    const { response: preflightError, corsHeaders } = checkPostOriginJson(
+      request,
+      allowedOrigins,
+      cors,
+      corsAllowHeaders,
+    );
     if (preflightError) return preflightError;
 
     const rpc = await readRpcRequest(request, maxBodyBytes);
-    if (!rpc) return jsonError(400, 'Expected one JSON-RPC request');
+    if (!rpc) return jsonError(400, 'Expected one JSON-RPC request', corsHeaders);
 
     if (!allowedMethods.has(rpc.method)) {
-      return jsonError(403, 'RPC method is unavailable');
+      return jsonError(403, 'RPC method is unavailable', corsHeaders);
     }
 
     const authorization = request.headers.get('authorization');
     const bearer = /^Bearer (.+)$/.exec(authorization ?? '')?.[1]?.trim();
     if (!bearer || /\s/.test(bearer)) {
-      return jsonError(401, 'Tenant credential required');
+      return jsonError(401, 'Tenant credential required', corsHeaders);
     }
 
     try {
       const forbidden = await resolveForbiddenTokens();
       if (forbidden.some((token) => constantTimeEqual(bearer, token))) {
-        return jsonError(401, 'Tenant credential required');
+        return jsonError(401, 'Tenant credential required', corsHeaders);
       }
 
       const upstream = await fetchImpl(upstreamUrl.href, {
@@ -365,7 +470,7 @@ export function createLspRpcProxyHandler(options: LspRpcProxyHandlerOptions) {
       }
       return new Response(upstream.body, {
         status: upstream.status,
-        headers: { ...SECURITY_HEADERS, 'content-type': 'application/json' },
+        headers: { ...SECURITY_HEADERS, ...corsHeaders, 'content-type': 'application/json' },
       });
     } catch (error) {
       try {
@@ -373,7 +478,7 @@ export function createLspRpcProxyHandler(options: LspRpcProxyHandlerOptions) {
       } catch {
         // Ignore hook failures.
       }
-      return jsonError(502, 'RPC upstream is unavailable');
+      return jsonError(502, 'RPC upstream is unavailable', corsHeaders);
     }
   };
 }
@@ -386,9 +491,14 @@ export function createLspRpcProxyHandler(options: LspRpcProxyHandlerOptions) {
  * browser `Authorization` headers to the CKB upstream, and redacts non-2xx
  * upstream responses so server-side CKB credentials or provider error bodies
  * never leak to the browser.
+ *
+ * By default (`cors: false`), enforces same-origin `POST` requests without CORS
+ * headers or `OPTIONS` preflight. Pass `cors: true` for cross-origin deployments.
  */
 export function createCkbRpcProxyHandler(options: CkbRpcProxyHandlerOptions) {
   const allowedOrigins = normalizeOrigins(options.origin);
+  const cors = options.cors === true;
+  const corsAllowHeaders = buildAllowedHeadersList(['content-type'], options.corsAllowHeaders);
   const upstreamUrl = new URL(options.rpcUrl);
   if (upstreamUrl.protocol !== 'http:' && upstreamUrl.protocol !== 'https:') {
     throw new Error('rpcUrl must use http: or https:');
@@ -401,14 +511,19 @@ export function createCkbRpcProxyHandler(options: CkbRpcProxyHandlerOptions) {
   const fetchImpl = options.fetch ?? fetch;
 
   return async function proxyCkbRpc(request: Request): Promise<Response> {
-    const preflightError = checkPostOriginJson(request, allowedOrigins);
+    const { response: preflightError, corsHeaders } = checkPostOriginJson(
+      request,
+      allowedOrigins,
+      cors,
+      corsAllowHeaders,
+    );
     if (preflightError) return preflightError;
 
     const rpc = await readRpcRequest(request, maxBodyBytes);
-    if (!rpc) return jsonError(400, 'Expected one JSON-RPC request');
+    if (!rpc) return jsonError(400, 'Expected one JSON-RPC request', corsHeaders);
 
     if (!allowedMethods.has(rpc.method)) {
-      return jsonError(403, 'RPC method is unavailable');
+      return jsonError(403, 'RPC method is unavailable', corsHeaders);
     }
 
     try {
@@ -434,7 +549,7 @@ export function createCkbRpcProxyHandler(options: CkbRpcProxyHandlerOptions) {
       }
       return new Response(upstream.body, {
         status: upstream.status,
-        headers: { ...SECURITY_HEADERS, 'content-type': 'application/json' },
+        headers: { ...SECURITY_HEADERS, ...corsHeaders, 'content-type': 'application/json' },
       });
     } catch (error) {
       try {
@@ -442,7 +557,7 @@ export function createCkbRpcProxyHandler(options: CkbRpcProxyHandlerOptions) {
       } catch {
         // Ignore hook failures.
       }
-      return jsonError(502, 'RPC upstream is unavailable');
+      return jsonError(502, 'RPC upstream is unavailable', corsHeaders);
     }
   };
 }

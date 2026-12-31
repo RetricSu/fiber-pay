@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import type {
-  ConfirmationRequest,
-  ConnectionInfo,
-  CreateFiberLspOptions,
-  Script,
-  TenantRegistration,
+import {
+  type ConfirmationRequest,
+  type ConnectionInfo,
+  type CreateFiberLspOptions,
+  FiberLspError,
+  type Script,
+  type TenantRegistration,
 } from '@fiber-pay/lsp';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -75,7 +76,13 @@ vi.mock('@fiber-pay/lsp', () => ({
   connectTenant: mocks.connectTenant,
   createFiberLsp: mocks.create,
   describeConfirmation: mocks.describeConfirmation,
-  FiberLspError: class extends Error {},
+  FiberLspError: class extends Error {
+    readonly code: string;
+    constructor(code: string, message: string) {
+      super(message);
+      this.code = code;
+    }
+  },
   FiberLspEvent: { ConnectionChanged: 'connectionChanged', Error: 'error' },
 }));
 
@@ -284,12 +291,26 @@ describe('useHostedLsp approvals', () => {
     // the hook must not issue a redundant second credentialsChanged() call.
     expect(mocks.client.credentialsChanged).toHaveBeenCalledTimes(1);
 
-    // Refresh failure surfaces error while unlocked and returns false.
-    mocks.setup.mockRejectedValueOnce(new Error('invalid enrollment code'));
+    // Refresh failure surfaces error and structured errorCode for FiberLspError, and null for generic Error.
+    mocks.setup.mockRejectedValueOnce(new FiberLspError('AUTH', 'invalid enrollment code'));
     await act(async () => {
       expect(await hook.result.current.refreshCredential(newReg)).toBe(false);
     });
     expect(hook.result.current.error).toBe('invalid enrollment code');
+    expect(hook.result.current.errorCode).toBe('AUTH');
+
+    // Non-SDK error with arbitrary .code must not leak into typed errorCode.
+    mocks.setup.mockRejectedValueOnce(Object.assign(new Error('socket reset'), { code: 'ECONNRESET' }));
+    await act(async () => {
+      expect(await hook.result.current.refreshCredential(newReg)).toBe(false);
+    });
+    expect(hook.result.current.error).toBe('socket reset');
+    expect(hook.result.current.errorCode).toBeNull();
+
+    // Resume clears error and errorCode.
+    act(() => hook.result.current.resume());
+    expect(hook.result.current.error).toBeNull();
+    expect(hook.result.current.errorCode).toBeNull();
 
     // Locked wallet refuses refreshCredential cleanly.
     act(() => hook.result.current.lock());

@@ -521,8 +521,17 @@ export interface VerifyPlainCkbFundingOptions {
   counterpartyLock: Script;
   chain: Pick<ChainProvider, 'getLiveCell'>;
   /**
-   * Optional explicit allowlist for `transaction.cell_deps`.
-   * Defaults to `[...network.fundingCellDeps, ...(expectedTerms.fundingLockScriptCellDeps ?? [])]`.
+   * Additional cell deps required to unlock the LSP counterparty's inputs
+   * (for example the genesis secp256k1 `dep_group` when the user wallet uses a
+   * different lock such as JoyID, Passkey, or Omnilock). Appended to the
+   * default allowlist (`network.fundingCellDeps` + `expectedTerms.fundingLockScriptCellDeps`).
+   * Ignored when `allowedCellDeps` is explicitly supplied.
+   */
+  counterpartyCellDeps?: readonly CellDep[];
+  /**
+   * Advanced override that completely replaces the default `transaction.cell_deps`
+   * allowlist. Prefer `counterpartyCellDeps` to extend the default allowlist
+   * without dropping `network.fundingCellDeps`.
    */
   allowedCellDeps?: readonly CellDep[];
 }
@@ -600,9 +609,20 @@ export async function verifyPlainCkbFundingTransaction(
     'Malformed or restricted plain CKB funding transaction',
   );
 
+  if (
+    options.counterpartyCellDeps !== undefined &&
+    (!Array.isArray(options.counterpartyCellDeps) ||
+      !options.counterpartyCellDeps.every(isValidCellDep))
+  ) {
+    throw new FiberLspError(
+      'INVALID_ARGUMENT',
+      'counterpartyCellDeps must be an array of valid CellDep objects',
+    );
+  }
   const allowedDeps = options.allowedCellDeps ?? [
     ...network.fundingCellDeps,
     ...(expectedTerms.fundingLockScriptCellDeps ?? []),
+    ...(options.counterpartyCellDeps ?? []),
   ];
   verify(
     tx.cell_deps.every(
@@ -723,7 +743,17 @@ export interface PlainCkbFundingWalletOptions extends PlainCkbFundingTermsOption
    * `lockVersion` advances at any point between review and signature completion.
    */
   storage?: Pick<Storage, 'isLocked' | 'lockVersion'>;
-  /** Optional explicit allowlist for `transaction.cell_deps`. */
+  /**
+   * Additional cell deps required to unlock the LSP counterparty's inputs
+   * (needed when the user wallet uses a non-default lock like JoyID, Passkey,
+   * or Omnilock while the LSP funds from secp256k1). Appended to the default
+   * allowlist.
+   */
+  counterpartyCellDeps?: readonly CellDep[];
+  /**
+   * Advanced override that completely replaces the default `transaction.cell_deps`
+   * allowlist. Prefer `counterpartyCellDeps` unless you want to restrict deps strictly.
+   */
   allowedCellDeps?: readonly CellDep[];
   /**
    * Sign only wallet-owned inputs of an already-verified funding transaction.
@@ -754,7 +784,20 @@ export function createPlainCkbFundingWallet(options: PlainCkbFundingWalletOption
       'fundingLockScript and counterpartyLock must be distinct scripts',
     );
   }
+  if (
+    options.counterpartyCellDeps !== undefined &&
+    (!Array.isArray(options.counterpartyCellDeps) ||
+      !options.counterpartyCellDeps.every(isValidCellDep))
+  ) {
+    throw new FiberLspError(
+      'INVALID_ARGUMENT',
+      'counterpartyCellDeps must be an array of valid CellDep objects',
+    );
+  }
   const counterpartyLock = structuredClone(options.counterpartyLock);
+  const counterpartyCellDeps = options.counterpartyCellDeps
+    ? structuredClone([...options.counterpartyCellDeps])
+    : undefined;
   const { chain, storage, allowedCellDeps, sign } = options;
 
   let approvalSeq = 0;
@@ -792,6 +835,7 @@ export function createPlainCkbFundingWallet(options: PlainCkbFundingWalletOption
         network: networkSnapshot,
         counterpartyLock,
         chain,
+        counterpartyCellDeps,
         allowedCellDeps,
       });
 

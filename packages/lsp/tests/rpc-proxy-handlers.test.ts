@@ -200,4 +200,59 @@ describe('createCkbRpcProxyHandler', () => {
     expect(blocked.status).toBe(403);
     expect(upstreamFetch).toHaveBeenCalledTimes(2);
   });
+
+  it('supports opt-in CORS preflight and response headers on RPC proxy handlers', async () => {
+    const upstreamFetch = vi.fn(async () =>
+      Response.json({ jsonrpc: '2.0', id: 1, result: { channels: [] } }),
+    ) as unknown as typeof fetch;
+
+    const lspProxy = createLspRpcProxyHandler({
+      rpcUrl: 'https://lsp-internal.example/rpc',
+      origin: 'https://app.example',
+      cors: true,
+      fetch: upstreamFetch,
+    });
+    const preflight = await lspProxy(
+      new Request('https://api.example/api/lsp/rpc', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://app.example' },
+      }),
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-origin')).toBe('https://app.example');
+    expect(preflight.headers.get('access-control-allow-headers')).toContain('authorization');
+
+    const postRes = await lspProxy(
+      rpcRequest(
+        { jsonrpc: '2.0', id: 1, method: 'list_channels', params: [] },
+        { origin: 'https://app.example', authorization: 'Bearer tenant-1' },
+      ),
+    );
+    expect(postRes.status).toBe(200);
+    expect(postRes.headers.get('access-control-allow-origin')).toBe('https://app.example');
+
+    // CKB proxy CORS omits authorization by default and rejects invalid header names.
+    const ckbProxy = createCkbRpcProxyHandler({
+      rpcUrl: 'https://ckb-internal.example',
+      origin: 'https://app.example',
+      cors: true,
+      fetch: upstreamFetch,
+    });
+    const ckbPreflight = await ckbProxy(
+      new Request('https://api.example/api/ckb', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://app.example' },
+      }),
+    );
+    expect(ckbPreflight.status).toBe(204);
+    expect(ckbPreflight.headers.get('access-control-allow-headers')).toBe('content-type');
+    expect(() =>
+      createCkbRpcProxyHandler({
+        rpcUrl: 'https://ckb-internal.example',
+        origin: 'https://app.example',
+        cors: true,
+        corsAllowHeaders: ['*'],
+      }),
+    ).toThrow(/Invalid CORS header name/);
+  });
 });

@@ -9,6 +9,7 @@ import {
   describeConfirmation,
   type FiberLspConfig,
   FiberLspError,
+  type FiberLspErrorCode,
   FiberLspEvent,
   type fiberlsp,
   type TenantRegistration,
@@ -38,6 +39,23 @@ export interface HostedLspConfirmation {
 
 export type ConfirmationOutcome = 'approved' | 'rejected' | 'expired' | 'interrupted';
 
+export type HostedLspStatus = 'locked' | 'unlocking' | 'unlocked';
+
+export interface UseHostedLspResult {
+  wallet: (TenantSession & { storage: BrowserStorage }) | null;
+  status: HostedLspStatus;
+  connection: ConnectionInfo['state'] | null;
+  confirmation: HostedLspConfirmation | null;
+  confirmationOutcome: ConfirmationOutcome | null;
+  error: string | null;
+  /** Structured `FiberLspError.code` for the latest error (e.g. `'AUTH'`, `'LOCKED'`, `'NETWORK'`), if available. */
+  errorCode: FiberLspErrorCode | null;
+  unlock: (password: string, registration: TenantRegistration) => Promise<boolean>;
+  lock: () => void;
+  resume: () => void;
+  refreshCredential: (registration: TenantRegistration) => Promise<boolean>;
+}
+
 // BrowserStorage.close() calls lock(), which broadcasts by default. A local
 // unmount or a failed password must never lock another tab.
 class WalletStorage extends BrowserStorage {
@@ -65,20 +83,23 @@ interface WalletRuntime {
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const codeOf = (error: unknown): FiberLspErrorCode | null =>
+  error instanceof FiberLspError ? error.code : null;
 
 /** A single browser wallet session. Pass registration credentials only when unlocking or refreshing. */
-export function useHostedLsp(options: UseHostedLspOptions) {
+export function useHostedLsp(options: UseHostedLspOptions): UseHostedLspResult {
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
   const runtimeRef = useRef<WalletRuntime | undefined>(undefined);
   const cleanupRef = useRef<Promise<void> | undefined>(undefined);
   const [wallet, setWallet] = useState<(TenantSession & { storage: BrowserStorage }) | null>(null);
-  const [status, setStatus] = useState<'locked' | 'unlocking' | 'unlocked'>('locked');
+  const [status, setStatus] = useState<HostedLspStatus>('locked');
   const [connection, setConnection] = useState<ConnectionInfo['state'] | null>(null);
   const [confirmation, setConfirmation] = useState<HostedLspConfirmation | null>(null);
   const [confirmationOutcome, setConfirmationOutcome] = useState<ConfirmationOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<FiberLspErrorCode | null>(null);
 
   const dispose = useCallback((updateUi: boolean, broadcast = true) => {
     const runtime = runtimeRef.current;
@@ -135,6 +156,7 @@ export function useHostedLsp(options: UseHostedLspOptions) {
         confirmationTimeoutMs > 2_147_483_647
       ) {
         setError('Confirmation timeout is outside the browser timer range');
+        setErrorCode('INVALID_ARGUMENT');
         return false;
       }
       let passwordForUnlock: string | undefined = password;
@@ -154,6 +176,7 @@ export function useHostedLsp(options: UseHostedLspOptions) {
       });
       setStatus('unlocking');
       setError(null);
+      setErrorCode(null);
       setConfirmationOutcome(null);
       setConnection('connecting');
 
@@ -216,19 +239,24 @@ export function useHostedLsp(options: UseHostedLspOptions) {
               setConnection((previous) =>
                 state === 'connecting' && previous === 'connected' ? previous : state,
               );
-              if (state === 'connected') setError(null);
+              if (state === 'connected') {
+                setError(null);
+                setErrorCode(null);
+              }
             }
           });
           session.client.on(FiberLspEvent.Error, (failure) => {
             if (!active()) return;
             if (failure instanceof FiberLspError && failure.code === 'REJECTED') return;
             setError(message(failure));
+            setErrorCode(codeOf(failure));
           });
           setWallet({ ...session, storage });
           setStatus('unlocked');
         } catch (failure) {
           if (active()) {
             setError(message(failure));
+            setErrorCode(codeOf(failure));
             dispose(true, false);
           }
         } finally {
@@ -251,6 +279,7 @@ export function useHostedLsp(options: UseHostedLspOptions) {
     if (runtime?.session && !runtime.interrupt) {
       setConfirmationOutcome(null);
       setError(null);
+      setErrorCode(null);
       setConnection('connecting');
       runtime.session.client.credentialsChanged();
     }
@@ -277,6 +306,7 @@ export function useHostedLsp(options: UseHostedLspOptions) {
       const task = (async () => {
         try {
           setError(null);
+          setErrorCode(null);
           setConnection((previous) => (previous === 'connected' ? previous : 'connecting'));
           const tenant = await storage.withLock('hosted-lsp/refresh', () => {
             if (!active()) throw new FiberLspError('LOCKED', 'Wallet locked during refresh');
@@ -295,12 +325,14 @@ export function useHostedLsp(options: UseHostedLspOptions) {
           setWallet({ ...updatedSession, storage });
           if (!runtime.interrupt) {
             setError(null);
+            setErrorCode(null);
             setConfirmationOutcome(null);
           }
           return true;
         } catch (failure) {
           if (active()) {
             setError(message(failure));
+            setErrorCode(codeOf(failure));
           }
           return false;
         }
@@ -324,6 +356,7 @@ export function useHostedLsp(options: UseHostedLspOptions) {
     confirmation,
     confirmationOutcome,
     error,
+    errorCode,
     unlock,
     lock,
     resume,

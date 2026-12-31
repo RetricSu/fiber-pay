@@ -280,6 +280,40 @@ describe('verifyPlainCkbFundingTransaction', () => {
       }),
     ).rejects.toMatchObject({ code: 'VERIFICATION' });
   });
+
+  it('supports distinct user lock deps and counterpartyCellDeps (e.g. JoyID/Passkey + secp256k1 LSP)', async () => {
+    const base = makeFixture();
+    const lspDep: CellDep = {
+      out_point: { tx_hash: `0x${'dd'.repeat(32)}`, index: '0x0' },
+      dep_type: 'dep_group',
+    };
+    const dualDepTx = structuredClone(base.tx);
+    dualDepTx.cell_deps = [DEFAULT_DEP, lspDep];
+
+    // Without counterpartyCellDeps, the LSP's distinct dep is rejected.
+    await expect(
+      verifyPlainCkbFundingTransaction({
+        transaction: dualDepTx,
+        terms: base.expectedTerms,
+        expectedTerms: base.expectedTerms,
+        network: NETWORK,
+        counterpartyLock: LSP_LOCK,
+        chain: base.chain,
+      }),
+    ).rejects.toMatchObject({ code: 'VERIFICATION', message: expect.stringContaining('cell dependencies') });
+
+    // With counterpartyCellDeps, both user and counterparty deps are allowed.
+    const verified = await verifyPlainCkbFundingTransaction({
+      transaction: dualDepTx,
+      terms: base.expectedTerms,
+      expectedTerms: base.expectedTerms,
+      network: NETWORK,
+      counterpartyLock: LSP_LOCK,
+      chain: base.chain,
+      counterpartyCellDeps: [lspDep],
+    });
+    expect(verified.inputs).toEqual([USER_IN, LSP_IN]);
+  });
 });
 
 describe('createPlainCkbFundingWallet', () => {
